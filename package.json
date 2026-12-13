@@ -1,0 +1,15 @@
+{
+  "name": "miellerie-du-lumidor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Miellerie du Lumidor (reprise du Domaine Lumidor) : site sur GitHub Pages (docs/) + branche « miellerie » du serveur Cloudflare des tavernes (publié depuis le dossier palais-gourmandises).",
+  "type": "module",
+  "scripts": {
+    "api:publier": "cd ../../../palais-gourmandises && npm run api:publier",
+    "donnees:importer": "cd ../../../palais-gourmandises && npm run api:importer -- \"../Skyrim/Echope/Miellerie du Lumidor/import/base.xlsx\" --remote --appli miellerie",
+    "site:publier": "node outils/publier-site.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
