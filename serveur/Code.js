@@ -28,8 +28,8 @@ const STOCK_AUTO = true;
 const CATEGORIES_DEPENSES = ['Salaire', 'Citoyenneté', 'Loyer', 'Achat', 'Autre'];
 /** Récolte : ajout rapide par paquet, et calcul du salaire des récolteurs. */
 const RECOLTE_PAQUET = 6;
-const SALAIRE_SEUIL = 100;      // rayons récoltés dans la semaine
-const SALAIRE_BASE = 100;       // septimes, jusqu'au seuil
+const SALAIRE_SEUIL = 100;      // rayons récoltés dans la semaine au-delà desquels la prime commence
+const SALAIRE_BASE = 0;         // (n'est plus utilisé : chaque employé a son montant fixe)
 const SALAIRE_PRIME = 1.25;     // septimes par rayon au-delà du seuil
 const CITOYENNETE_TARIFS = [30, 60];
 const RECOLTE_HISTO_SEMAINES = 4;   // semaines de récolte gardées en plus de la semaine en cours (le reste est effacé à la clôture)
@@ -152,7 +152,6 @@ function preparerMiellerie_() {
     lire_('Effectifs').forEach(function (e) {
       const champs = {};
       if (!e.compteId) { const c = comptes.filter(function (x) { return n(x.nom) === n(e.nom); })[0]; if (c) champs.compteId = c.id; }
-      if (!e.modeSalaire) champs.modeSalaire = /r[ée]colt/i.test(e.poste) ? 'recolte' : 'fixe';
       if (Object.keys(champs).length) modifier_('Effectifs', e.id, champs);
     });
     if (!getParam_('produitRecolte')) { const r = lire_('Catalogue').filter(function (x) { return /rayon/i.test(x.nom); })[0]; if (r) setParam_('produitRecolte', r.id); }
@@ -954,13 +953,11 @@ function recolteModifiable_(moi, id) {
   return r;
 }
 function champsEffectif_(p) {
-  const mode = p.modeSalaire === 'recolte' ? 'recolte' : 'fixe';
   const c = Number(p.citoyennete) || 0;
   if (c && CITOYENNETE_TARIFS.indexOf(c) < 0) throw new Error('Tarif de citoyenneté : 30 ou 60 septimes.');
   let compteId = String(p.compteId || '');
   if (compteId && !lire_('Comptes').some(function (x) { return x.id === compteId; })) throw new Error('Compte introuvable.');
-  if (mode === 'recolte' && !compteId) throw new Error('Pour un salaire calculé sur la récolte, choisis le compte du membre (c\'est lui qui déclare ses rayons).');
-  return { salaire: mode === 'fixe' ? nombre_(p.salaire, 'Salaire', 0) : nombre_(p.salaire || 0, 'Salaire', 0), modeSalaire: mode, citoyennete: c, compteId: compteId };
+  return { salaire: nombre_(p.salaire === undefined || p.salaire === '' ? 0 : p.salaire, 'Montant fixe', 0), citoyennete: c, compteId: compteId };
 }
 function qteTxt_(n) { return String(arrondi_(n)).replace('.', ','); }
 
@@ -1025,11 +1022,12 @@ function recoltesSemaine_() {
   lire_('RecoltesMiel').forEach(function (r) { if (r.semaine === s) m[r.compteId] = arrondi_((m[r.compteId] || 0) + r.quantite); });
   return m;
 }
-/** Salaire de la semaine : 100 jusqu'à 100 rayons, puis 100 + 1,25 par rayon au-delà ; ou montant fixe (ex. cuisiniers). */
-function salaireRecolte_(r) { return r <= SALAIRE_SEUIL ? SALAIRE_BASE : arrondi_(SALAIRE_BASE + (r - SALAIRE_SEUIL) * SALAIRE_PRIME); }
+/** Prime de récolte : 1,25 par rayon au-delà de 100 dans la semaine (rien en dessous). */
+function primeRecolte_(r) { return r > SALAIRE_SEUIL ? arrondi_((r - SALAIRE_SEUIL) * SALAIRE_PRIME) : 0; }
+/** Salaire de la semaine, pour tout le monde : montant fixe + prime de récolte (rayons déclarés par son compte). */
 function salaireSemaine_(e, rec) {
-  if (e.modeSalaire !== 'recolte') return e.salaire;
-  return salaireRecolte_((rec || recoltesSemaine_())[e.compteId] || 0);
+  const r = e.compteId ? ((rec || recoltesSemaine_())[e.compteId] || 0) : 0;
+  return arrondi_((Number(e.salaire) || 0) + primeRecolte_(r));
 }
 function produitRecolte_() {
   const id = getParam_('produitRecolte'), cat = lire_('Catalogue');
@@ -1191,8 +1189,8 @@ function etat_(moi) {
     const rs = recoltesSemaine_();
     etat.effectifs = effectifs.map(function (e) {
       return { id: e.id, nom: e.nom, poste: e.poste, salaire: e.salaire, actif: e.actif, payeSemaine: arrondi_(b.payes[e.id] || 0),
-        compteId: e.compteId, modeSalaire: e.modeSalaire === 'recolte' ? 'recolte' : 'fixe', citoyennete: Number(e.citoyennete) || 0,
-        recolte: rs[e.compteId] || 0, salaireSemaine: salaireSemaine_(e, rs) };
+        compteId: e.compteId, citoyennete: Number(e.citoyennete) || 0,
+        recolte: e.compteId ? (rs[e.compteId] || 0) : 0, prime: primeRecolte_(e.compteId ? (rs[e.compteId] || 0) : 0), salaireSemaine: salaireSemaine_(e, rs) };
     });
     etat.comptesListe = lire_('Comptes').map(function (c) { return { id: c.id, nom: c.nom, actif: c.actif }; }).sort(function (x, y) { return x.nom.localeCompare(y.nom, 'fr'); });
     etat.tarifsCitoyennete = CITOYENNETE_TARIFS;
@@ -1488,8 +1486,8 @@ function decrireAction_(action, p) {
     case 'commande.supprimer': c = trouve('Commandes', p.id); return ['Commande supprimée', c.client + ' — ' + c.prix + ' ' + DEVISE];
     case 'depense.ajouter': return ['Dépense', p.categorie + (p.libelle ? ' : ' + p.libelle : '') + ' — ' + p.montant + ' ' + DEVISE];
     case 'depense.supprimer': v = trouve('Depenses', p.id); return ['Dépense supprimée', v.categorie + ' : ' + v.libelle + ' — ' + v.montant + ' ' + DEVISE];
-    case 'effectif.ajouter': return ['Employé ajouté', p.nom + (p.poste ? ' (' + p.poste + ')' : '') + ' — ' + (p.modeSalaire === 'recolte' ? 'salaire selon la récolte' : p.salaire + ' ' + DEVISE + ' / semaine')];
-    case 'effectif.modifier': return ['Employé modifié', p.nom + (p.poste ? ' (' + p.poste + ')' : '') + ' — ' + (p.modeSalaire === 'recolte' ? 'salaire selon la récolte' : p.salaire + ' ' + DEVISE + ' / semaine') + (p.actif === false ? ', inactif' : '')];
+    case 'effectif.ajouter': return ['Employé ajouté', p.nom + (p.poste ? ' (' + p.poste + ')' : '') + ' — ' + p.salaire + ' ' + DEVISE + ' / semaine + prime de récolte'];
+    case 'effectif.modifier': return ['Employé modifié', p.nom + (p.poste ? ' (' + p.poste + ')' : '') + ' — ' + p.salaire + ' ' + DEVISE + ' / semaine + prime de récolte' + (p.actif === false ? ', inactif' : '')];
     case 'effectif.supprimer': return ['Employé retiré', trouve('Effectifs', p.id).nom || '?'];
     case 'effectif.payer': v = trouve('Effectifs', p.id); return ['Salaire payé', (v.nom || '?') + (v.id ? ' — ' + resteAPayer_(v) + ' ' + DEVISE : '')];
     case 'effectif.annulerPaiement': return ['Paiement de salaire annulé', trouve('Effectifs', p.id).nom || '?'];

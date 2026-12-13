@@ -296,7 +296,7 @@
       var e = S.etat, R = e.recolte || { lignes: [], historique: [], paquet: 6 }, moi = e.moi.id;
       var somme = function (l) { return l.reduce(function (t, x) { return t + x.quantite; }, 0); };
       var miennes = R.lignes.filter(function (l) { return l.compteId === moi; }), monTotal = somme(miennes);
-      var salR = function (r) { return r <= R.seuil ? R.base : Math.round((R.base + (r - R.seuil) * R.prime) * 100) / 100; };
+      var primeR = function (r) { return r > R.seuil ? Math.round((r - R.seuil) * R.prime * 100) / 100 : 0; };
       var h = '<div class="titre-ligne"><h2>Récolte — semaine du ' + dateFr(R.semaine) + '</h2><span class="note">Le compteur de chacun repart à zéro à la clôture du lundi.</span></div>';
       h += '<div class="carte recolte-moi"><div class="recolte-compteur"><span class="lib">Ma récolte cette semaine</span><strong>' + qte(monTotal) + '</strong><span class="lib">rayon' + (monTotal > 1 ? 's' : '') + '</span></div>' +
         '<div class="recolte-actions"><button class="btn primaire recolte-plus" data-act="recolte-plus">+' + R.paquet + ' rayons</button>' +
@@ -305,15 +305,15 @@
         '<label>Autre quantité<input name="quantite" type="number" min="1" step="1" placeholder="Ex. 14" required></label><button class="btn">Déclarer</button></form>' +
         (R.tous ? '<p class="note">Le bouton +' + R.paquet + ' et la déclaration vont au membre choisi dans « Pour ».</p>' : '') +
         '<p class="note">' + (R.produit ? 'Les rayons déclarés entrent dans le stock « ' + esc(R.produit.nom) + ' ».' : 'Aucun produit de stock n\'est relié à la récolte.') +
-        ' Salaire d\'un récolteur : ' + argent(R.base) + ' jusqu\'à ' + R.seuil + ' rayons, puis ' + qte(R.prime) + ' par rayon au-delà.</p></div></div>';
+        ' Salaire : montant fixe + prime de ' + qte(R.prime) + ' par rayon au-delà de ' + R.seuil + ' rayons dans la semaine.</p></div></div>';
       // récapitulatif de la semaine (tout le monde pour les intendants)
       if (R.tous) {
         var parM = {};
         R.lignes.forEach(function (l) { var x = parM[l.compteId] = parM[l.compteId] || { nom: l.nom, q: 0, n: 0 }; x.q += l.quantite; x.n++; });
         var cles = Object.keys(parM).sort(function (x, y) { return parM[y].q - parM[x].q; });
         h += '<div class="carte"><div class="titre-ligne"><h3>Récolte de tout le monde</h3><span class="note">' + qte(somme(R.lignes)) + ' rayons au total</span></div>' +
-          tableau(['Membre', '#Rayons', '#Déclarations', '#Salaire s\'il est récolteur'], cles.map(function (k) { var x = parM[k];
-            return '<tr><td>' + esc(x.nom) + (k === moi ? ' <span class="note">(toi)</span>' : '') + '</td><td class="num"><strong>' + qte(x.q) + '</strong></td><td class="num">' + x.n + '</td><td class="num">' + argent(salR(x.q)) + '</td></tr>'; }),
+          tableau(['Membre', '#Rayons', '#Déclarations', '#Prime de récolte'], cles.map(function (k) { var x = parM[k];
+            return '<tr><td>' + esc(x.nom) + (k === moi ? ' <span class="note">(toi)</span>' : '') + '</td><td class="num"><strong>' + qte(x.q) + '</strong></td><td class="num">' + x.n + '</td><td class="num">' + (primeR(x.q) ? '+ ' + argent(primeR(x.q)) : '<span class="note">—</span>') + '</td></tr>'; }),
             'Personne n\'a encore déclaré de récolte cette semaine.') + '</div>';
       }
       var lignes = R.tous ? R.lignes : miennes;
@@ -525,7 +525,6 @@
       var masse = actifs.reduce(function (s, x) { return s + x.salaireSemaine; }, 0);
       var citoy = actifs.reduce(function (s, x) { return s + (x.citoyennete || 0); }, 0);
       var comptes = (e.comptesListe || []).map(function (c) { return { id: c.id, label: c.nom + (c.actif ? '' : ' (inactif)') }; });
-      var MODES = [{ id: 'recolte', label: 'Selon la récolte' }, { id: 'fixe', label: 'Montant fixe' }];
       var TARIFS = [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; }));
       var h = '<div class="kpis"><div class="kpi"><div class="lib">Employés actifs</div><div class="val">' + actifs.length + '</div></div>' +
         '<div class="kpi vedette"><div class="lib">Salaires de la semaine</div><div class="val">' + argent(masse) + '</div></div>' +
@@ -533,11 +532,10 @@
       h += '<div class="carte"><h2>Ajouter un employé</h2><form id="f-effectif" class="form-ligne">' +
         '<label>Nom<input name="nom" required></label><label>Poste<input name="poste" placeholder="Récolteur, Cuisinier…"></label>' +
         '<label>Compte<select name="compteId">' + opts(comptes, '', '— Aucun —') + '</select></label>' +
-        '<label>Salaire<select name="modeSalaire">' + opts(MODES, 'recolte') + '</select></label>' +
-        '<label>Montant fixe (' + esc(e.devise) + ')<input name="salaire" type="number" step="any" min="0" placeholder="Si montant fixe"></label>' +
+        '<label>Montant fixe / semaine (' + esc(e.devise) + ')<input name="salaire" type="number" step="any" min="0" placeholder="Ex. 100" required></label>' +
         '<label>Citoyenneté<select name="citoyennete">' + opts(TARIFS, '0') + '</select></label>' +
         '<button class="btn primaire">Ajouter</button></form>' +
-        '<p class="note">Salaire « selon la récolte » : ' + argent(100) + ' jusqu\'à 100 rayons dans la semaine, puis 100 + 1,25 par rayon au-delà (ce sont les rayons déclarés par son compte dans l\'onglet Récolte). « Montant fixe » pour les autres postes (ex. cuisiniers à 250). La citoyenneté cochée est ajoutée d\'office aux dépenses de chaque semaine.</p></div>';
+        '<p class="note">Salaire de la semaine, pour tout le monde : montant fixe + (rayons récoltés − 100) × 1,25 au-delà de 100 rayons (les rayons déclarés par son compte dans l\'onglet Récolte ; sans compte relié, pas de prime). La citoyenneté cochée est ajoutée d\'office aux dépenses de chaque semaine.</p></div>';
       var payer = a('depenses');
       var lignes = e.effectifs.map(function (x) {
         var du = x.salaireSemaine, paye = x.payeSemaine >= du && du > 0;
@@ -548,9 +546,8 @@
           if (x.payeSemaine > 0) statut += ' <button class="btn petit" data-act="eff-annuler-paie" data-id="' + x.id + '">Annuler</button>';
         }
         var compte = (e.comptesListe || []).filter(function (c) { return c.id === x.compteId; })[0];
-        var sal = x.modeSalaire === 'recolte'
-          ? '<strong>' + argent(du) + '</strong><br><span class="note">' + qte(x.recolte) + ' rayon' + (x.recolte > 1 ? 's' : '') + ' récolté' + (x.recolte > 1 ? 's' : '') + (compte ? '' : ' · <span class="neg">aucun compte relié</span>') + '</span>'
-          : '<strong>' + argent(du) + '</strong><br><span class="note">montant fixe</span>';
+        var sal = '<strong>' + argent(du) + '</strong><br><span class="note">' + argent(x.salaire) + ' fixe' + (x.prime ? ' + ' + argent(x.prime) + ' de prime' : '') +
+          (compte ? ' · ' + qte(x.recolte) + ' rayon' + (x.recolte > 1 ? 's' : '') : ' · <span class="neg">aucun compte relié</span>') + '</span>';
         return '<tr class="' + (x.actif ? '' : 'inactif') + '"><td>' + esc(x.nom) + (compte ? '<br><span class="note">compte : ' + esc(compte.nom) + '</span>' : '') + '</td><td>' + esc(x.poste) + '</td><td class="num">' + sal + '</td>' +
           '<td><select class="citoy" data-citoy="' + x.id + '"' + (x.actif ? '' : ' disabled') + ' aria-label="Citoyenneté de ' + esc(x.nom) + '">' + opts(TARIFS, String(x.citoyennete || 0)) + '</select></td><td>' + statut + '</td>' +
           '<td class="num"><span class="groupe-btn" style="justify-content:flex-end"><button class="btn petit" data-act="eff-modif" data-id="' + x.id + '">Modifier</button>' +
@@ -1720,8 +1717,7 @@
           { name: 'nom', label: 'Nom', value: x.nom },
           { name: 'poste', label: 'Poste', value: x.poste },
           { name: 'compteId', label: 'Compte (ses rayons déclarés comptent pour son salaire)', type: 'select', value: x.compteId || '', options: [{ id: '', label: '— Aucun —' }].concat((e.comptesListe || []).map(function (c) { return { id: c.id, label: c.nom }; })) },
-          { name: 'modeSalaire', label: 'Salaire', type: 'select', value: x.modeSalaire, options: [{ id: 'recolte', label: 'Selon la récolte (100 jusqu\'à 100 rayons, puis +1,25 par rayon)' }, { id: 'fixe', label: 'Montant fixe' }] },
-          { name: 'salaire', label: 'Montant fixe / semaine (' + e.devise + ')', type: 'number', value: x.salaire },
+          { name: 'salaire', label: 'Montant fixe / semaine (' + e.devise + ') — la prime de récolte s\'y ajoute au-delà de 100 rayons', type: 'number', value: x.salaire },
           { name: 'citoyennete', label: 'Citoyenneté (ajoutée aux dépenses chaque semaine)', type: 'select', value: String(x.citoyennete || 0), options: [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; })) },
           { name: 'actif', label: 'Actif (compté dans les salaires)', type: 'checkbox', value: x.actif }
         ], function (v, fin) { v.id = id; appeler('effectif.modifier', v, fin); });
