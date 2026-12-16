@@ -705,7 +705,7 @@
     if (cur) l.push(cur);
     return l;
   }
-  function dessinerContrat(k, fond, signature, sceauImg) {
+  function dessinerContrat(k, fond, inutile, sceauImg) {
     var W = 1414, H = 2000, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     var x = cv.getContext('2d'), T0 = texteContrat(k), M = S.etat.contratModele;
     var T = { intro: typo(T0.intro), points: T0.points.map(typo), clauses: typo(T0.clauses) };
@@ -733,12 +733,14 @@
     ecrire('Par la présente, nous déclarons :', 172, y0, corps + 2);
     plan.lignes.forEach(function (l) { ecrire(l[0], 172, l[1], l[2]); });
     var y = plan.fin;
-    // signature, titre, sceau : en bas à gauche comme sur les originaux
-    var ys = 1680;
-    if (signature) { var sh = 120, sw = Math.min(330, sh * signature.width / signature.height); sh = sw * signature.height / signature.width; x.drawImage(signature, 168, ys + 120 - sh, sw, sh); }
-    else if (M.signataire) ecrire(M.signataire, 172, ys + 105, 70, 'left', true);
-    else { x.strokeStyle = 'rgba(18,13,10,.5)'; x.lineWidth = 2; x.beginPath(); x.moveTo(180, ys + 115); x.lineTo(470, ys + 115); x.stroke(); }
-    if (M.titre) ecrire(M.titre, 335, ys + 162, 24, 'center');
+    // signature de la personne qui a établi le contrat, et le sceau, en bas à gauche comme sur les originaux
+    var ys = 1680, qui = k.par && !/^Import/.test(k.par) ? k.par : '';
+    if (qui) {
+      var t = 140; x.font = '400 ' + t + 'px "Herr Von Muellerhoff", "Great Vibes", cursive';
+      while (x.measureText(qui).width > 320 && t > 64) { t -= 4; x.font = '400 ' + t + 'px "Herr Von Muellerhoff", "Great Vibes", cursive'; }
+      x.textAlign = 'left'; x.fillStyle = '#120d0a'; x.strokeStyle = '#120d0a'; x.lineWidth = t / 55; x.lineJoin = 'round';
+      x.strokeText(qui, 172, ys + 118); x.fillText(qui, 172, ys + 118);
+    } else { x.strokeStyle = 'rgba(18,13,10,.5)'; x.lineWidth = 2; x.beginPath(); x.moveTo(180, ys + 115); x.lineTo(470, ys + 115); x.stroke(); }
     if (sceauImg) { var cw = 155, ch = cw * sceauImg.height / sceauImg.width; x.drawImage(sceauImg, 510, ys + 10, cw, ch); }
     x.font = '400 20px ' + POL; x.textAlign = 'right'; x.fillStyle = 'rgba(18,13,10,.35)';
     x.fillText(k.numero, W - 160, H - 140);
@@ -751,13 +753,13 @@
     return FOND_CONTRAT;
   }
   function preparerContrat() {
-    var polices = document.fonts ? Promise.all([document.fonts.load('400 40px "MedievalSharp"'), document.fonts.load('400 40px "IM Fell English"')]).catch(function () {}) : Promise.resolve();
-    return Promise.all([polices, chargerFondContrat(), chargerImage('signature'), chargerImage('sceau')]);
+    var polices = document.fonts ? Promise.all([document.fonts.load('400 40px "MedievalSharp"'), document.fonts.load('400 40px "IM Fell English"'), document.fonts.load('400 80px "Herr Von Muellerhoff"')]).catch(function () {}) : Promise.resolve();
+    return Promise.all([polices, chargerFondContrat(), null, chargerImage('sceau')]);
   }
   /** Miniature du contrat pour sa carte (mise en cache tant que le contrat et les images ne changent pas). */
   var VIGNETTES = {};
   function vignetteContrat(k) {
-    var cle = JSON.stringify([k.client, k.article, k.lieux, k.designation, k.unite, k.quantite, k.jour, k.prix, k.prixSupp, k.nomSupp, S.etat.contratModele, S.etat.signatureVersion, S.etat.sceauVersion, S.etat.app]);
+    var cle = JSON.stringify([k.client, k.article, k.lieux, k.designation, k.unite, k.quantite, k.jour, k.prix, k.prixSupp, k.nomSupp, k.par, S.etat.contratModele.clauses, S.etat.sceauVersion, S.etat.app]);
     if (VIGNETTES[k.id] && VIGNETTES[k.id].cle === cle) return Promise.resolve(VIGNETTES[k.id].url);
     return preparerContrat().then(function (r) {
       var cv = dessinerContrat(k, r[1], r[2], r[3]), m = document.createElement('canvas'); m.width = 707; m.height = 1000;
@@ -1574,11 +1576,10 @@
       bloc('blason', 'Blason (en haut à gauche)', 'Remplace l\'alvéole dorée du bandeau. Un fond transparent est conservé tel quel.', 'Alvéole par défaut') +
       bloc('sceau', 'Sceau (en bas)', 'Apposé à côté du total. Un fond blanc est retiré automatiquement.', 'Tampon par défaut') +
       '</div>' + (e.contratModele ? '<div class="carte"><h2>Modèle des contrats</h2>' +
-        '<form id="f-contrat-modele"><div class="form-ligne"><label>Signataire<input name="signataire" value="' + esc(e.contratModele.signataire) + '" placeholder="Ex. Meel-Kali"></label>' +
-        '<label>Titre sous la signature<input name="titre" value="' + esc(e.contratModele.titre) + '"></label></div>' +
+        '<form id="f-contrat-modele"><p class="note" style="margin-bottom:8px">Chaque contrat est signé du nom de la personne qui l\'a établi.</p>' +
         '<label>Clauses générales (en petit, sous les engagements)<textarea name="clauses" rows="7">' + esc(e.contratModele.clauses) + '</textarea></label>' +
         '<button class="btn primaire">Enregistrer le modèle</button></form>' +
-        '<div style="margin-top:14px">' + bloc('signature', 'Signature', 'Image de la signature, posée en bas à gauche du contrat. Un fond blanc est retiré automatiquement. Sans image, le nom du signataire est écrit à la main.', 'Nom écrit') + '</div></div>' : '');
+        '</div>' : '');
   }
 
   /** Image .jpeg (data URL) d'un devis ou d'une facture, une fois polices et sceau chargés. */
