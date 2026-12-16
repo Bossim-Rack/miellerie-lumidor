@@ -25,7 +25,9 @@ const FUSEAU = 'Europe/Paris';
 const DEVISE = 'Septimes';
 /** Une vente retire automatiquement la quantité vendue du stock. */
 const STOCK_AUTO = true;
-const CATEGORIES_DEPENSES = ['Salaire', 'Citoyenneté', 'Loyer', 'Achat', 'Autre'];
+const CATEGORIES_DEPENSES = ['Salaire', 'Prime', 'Citoyenneté', 'Loyer', 'Achat', 'Autre'];
+const PRIME_TOP3 = [50, 30, 20];      // partage de la prime des 3 meilleurs récolteurs (en %)
+const SALAIRES_HISTO_SEMAINES = 12;   // semaines consultables dans l'onglet Salariés
 /** Récolte : ajout rapide par paquet, et calcul du salaire des récolteurs. */
 const RECOLTE_PAQUET = 6;
 const SALAIRE_SEUIL = 100;      // rayons récoltés dans la semaine au-delà desquels la prime commence
@@ -145,6 +147,10 @@ function preparerMiellerie_() {
     if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'clotureAutomatique'; })) installerDeclencheur_();
   } catch (e) { /* hors serveur : rien */ }
   try {
+    if (getParam_('tonneauProd') === '') {   // première fois : le tonneau de production contient la récolte déclarée cette semaine
+      const s = semaine_();
+      setParam_('tonneauProd', String(arrondi_(lire_('RecoltesMiel').filter(function (r) { return r.semaine === s || r.semaine === APRES_ + s; }).reduce(function (t, r) { return t + r.quantite; }, 0))));
+    }
     if (getParam_('versionMiel') === '1') return;
     if (!getParam_('debutSemaine')) setParam_('debutSemaine', aujourdhui_());
     const comptes = lire_('Comptes');
@@ -154,7 +160,6 @@ function preparerMiellerie_() {
       if (!e.compteId) { const c = comptes.filter(function (x) { return n(x.nom) === n(e.nom); })[0]; if (c) champs.compteId = c.id; }
       if (Object.keys(champs).length) modifier_('Effectifs', e.id, champs);
     });
-    if (!getParam_('produitRecolte')) { const r = lire_('Catalogue').filter(function (x) { return /rayon/i.test(x.nom); })[0]; if (r) setParam_('produitRecolte', r.id); }
     setParam_('versionMiel', '1');
   } catch (e) { /* base pas encore prête */ }
 }
@@ -300,7 +305,11 @@ function api(jeton, action, p) {
   try {
     const moi = session_(jeton);
     p = p || {};
-    if (action === 'etat') return { ok: true, data: etat_(moi) };
+    const vue = String(p.__vue || ''); delete p.__vue;   // onglet affiché : les parties lourdes ne sont envoyées que pour lui
+    if (action === 'etat') {
+      if (livraisonsAFaire_().length) { const lk = LockService.getScriptLock(); if (lk.tryLock(10000)) { try { oublierTout_(); creerLivraisonsContrats_(); } finally { lk.releaseLock(); } } }
+      return { ok: true, data: etat_(moi, vue) };
+    }
 
     const lock = LockService.getScriptLock();
     lock.waitLock(20000);
@@ -308,12 +317,13 @@ function api(jeton, action, p) {
     try {
       const fn = ACTIONS[action];
       if (!fn) throw new Error('Action inconnue : ' + action);
+      creerLivraisonsContrats_();
       let desc;
       try { desc = decrireAction_(action, p); } catch (e) { desc = [action, '']; }
       const res = fn(moi, p);
       journal_(moi.nom, desc[0], desc[1]);
       const extra = res && typeof res === 'object' ? res : { message: res };
-      return { ok: true, message: extra.message || '', code: extra.code, id: extra.id, discord: extra.discord, data: etat_(moi) };
+      return { ok: true, message: extra.message || '', code: extra.code, id: extra.id, discord: extra.discord, data: etat_(moi, vue) };
     } finally {
       lock.releaseLock();
     }
@@ -406,6 +416,32 @@ const ACTIONS = {
     if (delta === 0) throw new Error('La quantité ne peut pas être 0.');
     bougerStock_(moi, pr, delta, String(p.motif || (delta > 0 ? 'Ajout' : 'Retrait')).slice(0, 80));
     return 'Stock mis à jour.';
+  },
+  /** Inventaire du tonneau de stockage : toutes les quantités comptées d'un coup. */
+  'stock.inventaire': function (moi, p) {
+    exiger_(moi, 'stock.definir');
+    const lignes = Array.isArray(p.lignes) ? p.lignes : [];
+    let n = 0;
+    lignes.forEach(function (l) {
+      if (l.quantite === '' || l.quantite === undefined || l.quantite === null) return;
+      const pr = produit_(l.produitId), q = nombre_(l.quantite, 'Quantité de ' + pr.nom, 0);
+      if (q === pr.stock) return;
+      bougerStock_(moi, pr, arrondi_(q - pr.stock), 'Inventaire' + (p.note ? ' — ' + String(p.note).slice(0, 60) : ''));
+      n++;
+    });
+    return n ? 'Inventaire enregistré : ' + n + ' produit' + (n > 1 ? 's' : '') + ' corrigé' + (n > 1 ? 's' : '') + '.' : 'Inventaire enregistré : le stock était juste.';
+  },
+  /** Vide le tonneau de production dans le tonneau de stockage : on saisit ce qui est réellement transféré. */
+  'tonneau.transferer': function (moi, p) {
+    exiger_(moi, 'stock.definir');
+    const declare = tonneau_(), reel = nombre_(p.reel, 'Quantité réellement transférée', 0);
+    const pr = produit_(p.produitId || produitTonneau_().id);
+    if (reel > 0) bougerStock_(moi, pr, reel, 'Transfert du tonneau de production');
+    const ecart = arrondi_(reel - declare);
+    ajouter_('Transferts', { id: nouvelId_('T'), date: aujourdhui_(), declare: declare, reel: reel, ecart: ecart, produitId: pr.id, produit: pr.nom, par: moi.nom, note: String(p.note || '').trim().slice(0, 120) });
+    setParam_('tonneauProd', '0');
+    setParam_('produitTonneau', pr.id);
+    return reel + ' rayon' + (reel > 1 ? 's' : '') + ' transféré' + (reel > 1 ? 's' : '') + ' dans « ' + pr.nom + ' »' + (ecart ? ' (écart de ' + (ecart > 0 ? '+' : '') + ecart + ' avec les déclarations)' : ', exactement ce qui était déclaré') + '.';
   },
   'stock.definir': function (moi, p) {
     exiger_(moi, 'stock.definir');
@@ -592,6 +628,106 @@ const ACTIONS = {
     modifier_('Commandes', c.id, { statut: 'Livrée', venteId: ids.join(','), livreLe: aujourdhui_() });
     return lignes.length > 1 ? 'Commande livrée : ' + lignes.length + ' ventes ajoutées.' : 'Commande livrée : la vente a été ajoutée.';
   },
+  /* --- Contrats clients --- */
+  'contrat.enregistrer': function (moi, p) {
+    exiger_(moi, 'finances');
+    const ex = p.id ? contrat_(p.id) : null;
+    const pr = produit_(p.produitId);
+    const jour = Number(p.jour);
+    if (!(jour >= 0 && jour <= 6)) throw new Error('Choisis le jour de livraison.');
+    const q = nombre_(p.quantite, 'Quantité par semaine', 1);
+    const c = {
+      client: texte_(p.client, 'Client', 80), article: String(p.article === undefined ? '' : p.article).slice(0, 6),
+      lieux: String(p.lieux || '').trim().slice(0, 160), produitId: pr.id,
+      designation: texte_(p.designation, 'Désignation (ex. pots de miel)', 60), unite: texte_(p.unite, 'Unité (ex. pots)', 30),
+      jour: jour, prix: nombre_(p.prix, 'Prix par unité', 0), prixSupp: nombre_(p.prixSupp, 'Prix des suppléments', 0),
+      nomSupp: String(p.nomSupp || 'non préférentiel').trim().slice(0, 40), zone: zone_(p.zone)
+    };
+    if (!ex) {
+      const n = lire_('Contrats').length + 1;
+      const debut = /^\d{4}-\d{2}-\d{2}$/.test(String(p.debut || '')) ? String(p.debut) : aujourdhui_();
+      ajouter_('Contrats', Object.assign(c, { id: nouvelId_('K'), numero: 'CT-' + String(n).padStart(3, '0'), quantite: q, debut: debut, statut: 'actif', suspension: '', suspenduJusqu: '', motif: '', qteSuivante: '', qteDes: '',
+        historique: JSON.stringify([{ d: aujourdhui_(), par: moi.nom, t: 'Contrat établi : ' + q + ' ' + c.unite + ' chaque ' + JOURS_[jour] + ' à ' + c.prix + ' ' + DEVISE + ' l\'unité' }]), cree: aujourdhui_(), par: moi.nom }));
+      creerLivraisonsContrats_();
+      return 'Contrat établi avec ' + c.client + '.';
+    }
+    if (ex.statut === 'annule') throw new Error('Ce contrat est annulé.');
+    const h = histo_(ex), changes = [];
+    if (q !== ex.quantite) {   // clause 3 : applicable dès la semaine suivante
+      c.qteSuivante = q; c.qteDes = lundiSuivant_();
+      changes.push('quantité ' + ex.quantite + ' → ' + q + ' ' + c.unite + ' à partir du ' + dateFr_(c.qteDes));
+    }
+    if (c.prix !== ex.prix) changes.push('prix ' + ex.prix + ' → ' + c.prix);
+    if (c.prixSupp !== ex.prixSupp) changes.push('suppléments ' + ex.prixSupp + ' → ' + c.prixSupp);
+    if (c.jour !== ex.jour) changes.push('livraison le ' + JOURS_[c.jour]);
+    if (changes.length) h.push({ d: aujourdhui_(), par: moi.nom, t: 'Modifié : ' + changes.join(', ') });
+    c.historique = JSON.stringify(h);
+    modifier_('Contrats', ex.id, c);
+    return 'Contrat ' + ex.numero + ' modifié' + (c.qteSuivante ? ' : la nouvelle quantité s\'applique à partir du ' + dateFr_(c.qteDes) + ' (clause 3)' : '') + '.';
+  },
+  /** Suspension : raison économique (2 semaines consécutives au plus) ou motif sans durée (force majeure, décès, prix à renégocier) jusqu'à la reprise. */
+  'contrat.suspendre': function (moi, p) {
+    exiger_(moi, 'finances');
+    const k = contrat_(p.id);
+    if (k.statut === 'annule') throw new Error('Ce contrat est annulé.');
+    const type = SUSPENSIONS_[p.type] ? p.type : 'economique';
+    let jusqu = '';
+    if (type === 'economique') {
+      const n = Math.round(Number(p.semaines) || 1);
+      if (n < 1 || n > 2) throw new Error('Pour une raison économique, la suspension dure 1 ou 2 semaines consécutives au plus (clause générale).');
+      jusqu = ajouterJours_(lundiDe_(aujourdhui_()), 7 * n - 1);
+    }
+    const h = histo_(k); h.push({ d: aujourdhui_(), par: moi.nom, t: 'Suspendu — ' + SUSPENSIONS_[type] + (jusqu ? ' jusqu\'au ' + dateFr_(jusqu) : ' jusqu\'à la reprise') + (p.motif ? ' : ' + String(p.motif).slice(0, 120) : '') });
+    modifier_('Contrats', k.id, { statut: 'suspendu', suspension: type, suspenduJusqu: jusqu, motif: String(p.motif || '').trim().slice(0, 160), historique: JSON.stringify(h) });
+    const cmd = commandeSemaine_(k);   // la livraison de la semaine tombe pendant la suspension : annulée
+    if (cmd && cmd.statut === 'En attente' && (!jusqu || cmd.livrerPour <= jusqu)) modifier_('Commandes', cmd.id, { statut: 'Annulée' });
+    return 'Contrat ' + k.numero + ' suspendu' + (jusqu ? ' jusqu\'au ' + dateFr_(jusqu) : '') + (cmd && cmd.statut === 'En attente' ? ' ; la livraison de cette semaine est annulée.' : '.');
+  },
+  'contrat.reprendre': function (moi, p) {
+    exiger_(moi, 'finances');
+    const k = contrat_(p.id);
+    if (k.statut !== 'suspendu') throw new Error('Ce contrat n\'est pas suspendu.');
+    const h = histo_(k); h.push({ d: aujourdhui_(), par: moi.nom, t: 'Repris' });
+    modifier_('Contrats', k.id, { statut: 'actif', suspension: '', suspenduJusqu: '', motif: '', historique: JSON.stringify(h) });
+    oublier_('Contrats');
+    const cmd = commandeSemaine_(k);   // la livraison de la semaine annulée par la suspension revient, si son jour n'est pas passé
+    let retour = false;
+    if (cmd && cmd.statut === 'Annulée' && cmd.livrerPour >= aujourdhui_()) { modifier_('Commandes', cmd.id, { statut: 'En attente' }); retour = true; }
+    creerLivraisonsContrats_();
+    return 'Contrat ' + k.numero + ' repris' + (retour ? ' : la livraison du ' + dateFr_(cmd.livrerPour) + ' est de nouveau à faire.' : '.');
+  },
+  'contrat.annuler': function (moi, p) {
+    exiger_(moi, 'finances');
+    const k = contrat_(p.id);
+    if (k.statut === 'annule') throw new Error('Ce contrat est déjà annulé.');
+    const h = histo_(k); h.push({ d: aujourdhui_(), par: moi.nom, t: 'Annulé' + (p.motif ? ' : ' + String(p.motif).slice(0, 160) : '') });
+    modifier_('Contrats', k.id, { statut: 'annule', motif: String(p.motif || '').trim().slice(0, 160), historique: JSON.stringify(h) });
+    const cmd = commandeSemaine_(k);
+    if (cmd && cmd.statut === 'En attente' && p.annulerLivraison) modifier_('Commandes', cmd.id, { statut: 'Annulée' });
+    return 'Contrat ' + k.numero + ' annulé.';
+  },
+  /** Clause 4 : unités en plus pour la même semaine, au tarif des suppléments (ajoutées à la livraison de la semaine si elle n'est pas encore faite). */
+  'contrat.supplement': function (moi, p) {
+    exiger_(moi, 'commandes');
+    const k = contrat_(p.id), q = nombre_(p.quantite, 'Quantité supplémentaire', 1);
+    if (k.statut === 'annule') throw new Error('Ce contrat est annulé.');
+    const pr = produit_(k.produitId), ligne = { produitId: pr.id, produit: pr.nom, quantite: q, prix: arrondi_(q * k.prixSupp), supplement: true };
+    const cmd = commandeSemaine_(k);
+    if (cmd && cmd.statut === 'En attente') {
+      const l = lignesCommande_(cmd).concat([ligne]);
+      modifier_('Commandes', cmd.id, { lignes: JSON.stringify(l), produit: resumeLignes_(l), produitId: '', quantite: arrondi_(l.reduce(function (s, x) { return s + x.quantite; }, 0)), prix: arrondi_(l.reduce(function (s, x) { return s + x.prix; }, 0)) });
+      return '+' + q + ' ' + k.unite + ' (' + ligne.prix + ' ' + DEVISE + ') ajoutés à la livraison du ' + dateFr_(cmd.livrerPour) + '.';
+    }
+    ajouter_('Commandes', commandeContrat_(k, [ligne], aujourdhui_(), moi.nom));
+    return 'Commande de ' + q + ' ' + k.unite + ' en supplément créée (' + ligne.prix + ' ' + DEVISE + ').';
+  },
+  'contrat.reglages': function (moi, p) {
+    exiger_(moi, 'comptes');
+    setParam_('contratClauses', String(p.clauses || '').trim().slice(0, 3000));
+    setParam_('contratSignataire', String(p.signataire || '').trim().slice(0, 60));
+    setParam_('contratTitre', String(p.titre || '').trim().slice(0, 60));
+    return 'Modèle des contrats enregistré.';
+  },
   /** « Je m'occupe de la livraison » : n'importe quel membre connecté peut se proposer sur une commande sans livreur. */
   'commande.prendreLivraison': function (moi, p) {
     const c = lire_('Commandes').filter(function (x) { return x.id === p.id; })[0];
@@ -661,6 +797,109 @@ const ACTIONS = {
     synchroCitoyennete_();
     return 'Employé modifié.';
   },
+  /** Nouveau salarié : sa fiche de salaire et, si on le demande, son compte (relié à la fiche). */
+  'salarie.ajouter': function (moi, p) {
+    if (p.salarie === false) {   // membre sans salaire : seulement un compte
+      if (!p.identifiant) throw new Error('Donne un identifiant pour créer son compte.');
+      ACTIONS['compte.ajouter'](moi, { identifiant: p.identifiant, nom: p.nom, role: p.role || 'vendeur', mdp: p.mdp });
+      return 'Compte de ' + String(p.nom).trim() + ' créé (sans salaire).';
+    }
+    exiger_(moi, 'effectifs');
+    const nom = texte_(p.nom, 'Nom', 60);
+    let compteId = String(p.compteId || '');
+    if (p.identifiant) {
+      exiger_(moi, 'comptes');
+      ACTIONS['compte.ajouter'](moi, { identifiant: p.identifiant, nom: nom, role: p.role || 'vendeur', mdp: p.mdp });
+      oublier_('Comptes');
+      const ident = String(p.identifiant).trim().toLowerCase();
+      compteId = lire_('Comptes').filter(function (x) { return x.identifiant.toLowerCase() === ident; })[0].id;
+    }
+    ajouter_('Effectifs', Object.assign({ id: nouvelId_('E'), nom: nom, poste: String(p.poste || '').trim().slice(0, 60), actif: true }, champsEffectif_(Object.assign({}, p, { compteId: compteId }))));
+    synchroCitoyennete_();
+    return nom + ' ajouté aux salariés' + (p.identifiant ? ', avec son compte' : '') + '.';
+  },
+  /** Fait d'un compte un salarié (ou le réactive) : sa fiche de salaire est reliée au compte. */
+  'membre.salarier': function (moi, p) {
+    exiger_(moi, 'effectifs');
+    const c = lire_('Comptes').filter(function (x) { return x.id === p.compteId; })[0];
+    if (!c) throw new Error('Compte introuvable.');
+    const ex = lire_('Effectifs').filter(function (x) { return x.compteId === c.id; })[0];
+    const champs = champsEffectif_(Object.assign({}, p, { compteId: c.id }));
+    if (ex) modifier_('Effectifs', ex.id, Object.assign({ actif: true }, champs));
+    else ajouter_('Effectifs', Object.assign({ id: nouvelId_('E'), nom: c.nom, poste: String(p.poste || '').trim().slice(0, 60), actif: true }, champs));
+    synchroCitoyennete_();
+    return c.nom + ' est salarié : ' + champs.salaire + ' ' + DEVISE + ' par semaine' + (champs.modeSalaire === 'fixe' ? '' : ' + prime de récolte') + '.';
+  },
+  /** Prime de récolte oui / non, directement depuis la liste. */
+  'effectif.prime': function (moi, p) {
+    exiger_(moi, 'effectifs');
+    const e = lire_('Effectifs').filter(function (x) { return x.id === p.id; })[0];
+    if (!e) throw new Error('Salarié introuvable.');
+    modifier_('Effectifs', e.id, { modeSalaire: p.prime === false ? 'fixe' : 'recolte' });
+    return e.nom + (p.prime === false ? ' ne touche plus la prime de récolte.' : ' touche la prime de récolte.');
+  },
+  /** Arrête le compte des salaires de la semaine : ce qui est déclaré ensuite compte pour la semaine suivante. */
+  'salaires.arreter': function (moi, p) {
+    exiger_(moi, 'effectifs');
+    if (arretSalaires_()) throw new Error('Le compte des salaires est déjà arrêté pour cette semaine.');
+    setParam_('arretSalaires', JSON.stringify({ semaine: semaine_(), le: maintenantTxt_().replace(/^'/, ''), par: moi.nom }));
+    return 'Salaires arrêtés : les récoltes déclarées à partir de maintenant comptent pour la semaine prochaine.';
+  },
+  'salaires.reprendre': function (moi, p) {
+    exiger_(moi, 'effectifs');
+    if (!arretSalaires_()) throw new Error('Le compte des salaires n\'est pas arrêté.');
+    const s = semaine_(), apres = lire_('RecoltesMiel').filter(function (r) { return r.semaine === APRES_ + s; });
+    apres.forEach(function (r) { modifier_('RecoltesMiel', r.id, { semaine: s }); });
+    setParam_('arretSalaires', '');
+    return 'Compte des salaires repris' + (apres.length ? ' : les ' + apres.length + ' déclaration(s) faites depuis l\'arrêt comptent à nouveau pour cette semaine' : '') + '.';
+  },
+  /** Salaire d'une semaine clôturée resté impayé : payé maintenant (dépense de la semaine en cours). */
+  'salaire.payerRetard': function (moi, p) {
+    exiger_(moi, 'effectifs'); exiger_(moi, 'depenses');
+    const h = lire_('HistSalaires').filter(function (x) { return x.id === p.id; })[0];
+    if (!h) throw new Error('Ligne de salaire introuvable.');
+    const reste = arrondi_(h.du - h.paye);
+    if (reste <= 0) throw new Error('Le salaire de ' + h.nom + ' est déjà payé pour cette semaine.');
+    ajouter_('Depenses', { id: nouvelId_('D'), date: aujourdhui_(), categorie: 'Salaire', libelle: 'Salaire en retard (semaine du ' + dateFr_(h.semaine) + ') — ' + h.nom, employeId: '', montant: reste, par: moi.nom });
+    modifier_('HistSalaires', h.id, { paye: h.du });
+    return 'Salaire de ' + h.nom + ' (semaine du ' + dateFr_(h.semaine) + ') payé : ' + reste + ' ' + DEVISE + '.';
+  },
+  /** Prime partagée entre les 3 meilleurs récolteurs d'une semaine : 50 % / 30 % / 20 %, ajoutée aux dépenses. */
+  'prime.donner': function (moi, p) {
+    exiger_(moi, 'effectifs'); exiger_(moi, 'depenses');
+    const sem = String(p.semaine || semaine_());
+    const montant = nombre_(p.montant, 'Montant de la prime', 1);
+    if (lire_('PrimesRecolte').some(function (x) { return x.semaine === sem; })) throw new Error('La prime de cette semaine a déjà été donnée.');
+    const top = top3_(sem);
+    if (!top.length) throw new Error('Personne n\'a déclaré de récolte cette semaine.');
+    const eff = lire_('Effectifs');
+    top.forEach(function (t, i) {
+      const part = arrondi_(montant * PRIME_TOP3[i] / 100), e = eff.filter(function (x) { return x.compteId === t.compteId; })[0];
+      const d = ajouter_('Depenses', { id: nouvelId_('D'), date: aujourdhui_(), categorie: 'Prime', libelle: 'Prime de récolte (' + (i + 1) + (i ? 'e' : 'er') + ', semaine du ' + dateFr_(sem) + ') — ' + t.nom, employeId: e ? e.id : '', montant: part, par: moi.nom });
+      ajouter_('PrimesRecolte', { id: nouvelId_('P'), semaine: sem, date: aujourdhui_(), rang: i + 1, compteId: t.compteId, nom: t.nom, pourcent: PRIME_TOP3[i], montant: part, depenseId: d.id, par: moi.nom });
+    });
+    annoncerTop3_(sem, top, montant);
+    return 'Prime de ' + montant + ' ' + DEVISE + ' partagée : ' + top.map(function (t, i) { return t.nom + ' ' + arrondi_(montant * PRIME_TOP3[i] / 100); }).join(', ') + '.';
+  },
+  /** Annonce le top 3 de la semaine sur le salon de la récolte (sans prime). */
+  'top3.annoncer': function (moi, p) {
+    exiger_(moi, 'effectifs');
+    if (!discordRecolteActif_()) throw new Error('Aucun salon Discord de récolte n\'est configuré (onglet Réglages).');
+    const sem = String(p.semaine || semaine_()), top = top3_(sem);
+    if (!top.length) throw new Error('Personne n\'a déclaré de récolte cette semaine.');
+    const r = annoncerTop3_(sem, top, 0);
+    if (r !== true) throw new Error('Discord n\'a pas accepté le message : ' + r);
+    return 'Top 3 annoncé sur Discord.';
+  },
+  'prime.annuler': function (moi, p) {
+    exiger_(moi, 'effectifs'); exiger_(moi, 'depenses');
+    const l = lire_('PrimesRecolte').filter(function (x) { return x.semaine === String(p.semaine); });
+    if (!l.length) throw new Error('Aucune prime donnée pour cette semaine.');
+    const dep = lire_('Depenses').map(function (d) { return d.id; });
+    if (l.some(function (x) { return dep.indexOf(x.depenseId) < 0; })) throw new Error('Cette prime a été versée pendant une semaine déjà clôturée : elle ne peut plus être annulée.');
+    l.forEach(function (x) { supprimer_('Depenses', x.depenseId); supprimer_('PrimesRecolte', x.id); });
+    return 'Prime annulée et retirée des dépenses.';
+  },
   /** Coche ou décoche la citoyenneté (30 ou 60) directement depuis la liste. */
   'effectif.citoyennete': function (moi, p) {
     exiger_(moi, 'effectifs');
@@ -712,11 +951,12 @@ const ACTIONS = {
       qui = lire_('Comptes').filter(function (x) { return x.id === p.compteId && x.actif; })[0];
       if (!qui) throw new Error('Membre introuvable.');
     }
-    const r = { id: nouvelId_('K'), semaine: semaine_(), date: aujourdhui_(), compteId: qui.id, nom: qui.nom, quantite: q, par: moi.nom, cree: maintenantTxt_() };
+    const arret = arretSalaires_();
+    ajusterTonneau_(q);
+    const r = { id: nouvelId_('K'), semaine: arret ? APRES_ + semaine_() : semaine_(), date: aujourdhui_(), compteId: qui.id, nom: qui.nom, quantite: q, par: moi.nom, cree: maintenantTxt_() };
     ajouter_('RecoltesMiel', r);
-    const pr = produitRecolte_();
-    if (pr) bougerStock_(moi, pr, q, 'Récolte de ' + qui.nom);
-    return '+' + q + ' rayon' + (q > 1 ? 's' : '') + ' pour ' + qui.nom + (pr ? ' (ajoutés au stock)' : '') + '.';
+    // Tonneau de production : la récolte ne compte que pour le salaire. Le stock ne bouge qu'à l'inventaire du tonneau de stockage.
+    return '+' + q + ' rayon' + (q > 1 ? 's' : '') + ' pour ' + qui.nom + (arret ? ' (les salaires de cette semaine sont arrêtés : ils comptent pour la semaine prochaine)' : '') + '.';
   },
   'recolte.modifier': function (moi, p) {
     const r = recolteModifiable_(moi, p.id);
@@ -724,23 +964,14 @@ const ACTIONS = {
     if (Math.floor(q) !== q) throw new Error('Le nombre de rayons doit être un nombre entier.');
     if (q === r.quantite) return 'Aucun changement.';
     modifier_('RecoltesMiel', r.id, { quantite: q, par: moi.nom });
-    const pr = produitRecolte_();
-    if (pr) bougerStock_(moi, pr, q - r.quantite, 'Récolte corrigée (' + r.nom + ')');
+    ajusterTonneau_(q - r.quantite);
     return 'Récolte corrigée : ' + q + ' rayons.';
   },
   'recolte.supprimer': function (moi, p) {
     const r = recolteModifiable_(moi, p.id);
     supprimer_('RecoltesMiel', r.id);
-    const pr = produitRecolte_();
-    if (pr) bougerStock_(moi, pr, -r.quantite, 'Récolte retirée (' + r.nom + ')');
+    ajusterTonneau_(-r.quantite);
     return 'Ligne de récolte retirée.';
-  },
-  /** Produit du catalogue qui reçoit les rayons récoltés. */
-  'recolte.produit': function (moi, p) {
-    exiger_(moi, 'stock.definir');
-    if (p.id) produit_(p.id);
-    setParam_('produitRecolte', p.id || '');
-    return p.id ? 'Les rayons récoltés iront dans « ' + produit_(p.id).nom + ' ».' : 'La récolte ne touche plus le stock.';
   },
 
   /* --- Trésorerie --- */
@@ -949,7 +1180,9 @@ function recolteModifiable_(moi, id) {
   const r = lire_('RecoltesMiel').filter(function (x) { return x.id === id; })[0];
   if (!r) throw new Error('Ligne de récolte introuvable.');
   if (r.compteId !== moi.id && moi.droits.indexOf('recoltes.tous') < 0) throw new Error('Tu ne peux corriger que ta propre récolte.');
+  if (r.semaine === APRES_ + semaine_()) return r;   // déclarée après l'arrêt : compte pour la semaine prochaine, se corrige librement
   if (r.semaine !== semaine_()) throw new Error('Cette semaine est clôturée : sa récolte ne se modifie plus.');
+  if (arretSalaires_()) throw new Error('Les salaires de cette semaine sont arrêtés : reprends le compte (onglet Salariés) pour corriger cette récolte.');
   return r;
 }
 function champsEffectif_(p) {
@@ -957,7 +1190,7 @@ function champsEffectif_(p) {
   if (c && CITOYENNETE_TARIFS.indexOf(c) < 0) throw new Error('Tarif de citoyenneté : 30 ou 60 septimes.');
   let compteId = String(p.compteId || '');
   if (compteId && !lire_('Comptes').some(function (x) { return x.id === compteId; })) throw new Error('Compte introuvable.');
-  return { salaire: nombre_(p.salaire === undefined || p.salaire === '' ? 0 : p.salaire, 'Montant fixe', 0), citoyennete: c, compteId: compteId };
+  return { salaire: nombre_(p.salaire === undefined || p.salaire === '' ? 0 : p.salaire, 'Montant fixe', 0), citoyennete: c, compteId: compteId, modeSalaire: p.prime === false ? 'fixe' : 'recolte' };
 }
 function qteTxt_(n) { return String(arrondi_(n)).replace('.', ','); }
 
@@ -1027,12 +1260,59 @@ function primeRecolte_(r) { return r > SALAIRE_SEUIL ? arrondi_((r - SALAIRE_SEU
 /** Salaire de la semaine, pour tout le monde : montant fixe + prime de récolte (rayons déclarés par son compte). */
 function salaireSemaine_(e, rec) {
   const r = e.compteId ? ((rec || recoltesSemaine_())[e.compteId] || 0) : 0;
-  return arrondi_((Number(e.salaire) || 0) + primeRecolte_(r));
+  return arrondi_((Number(e.salaire) || 0) + (avecPrime_(e) ? primeRecolte_(r) : 0));
 }
-function produitRecolte_() {
-  const id = getParam_('produitRecolte'), cat = lire_('Catalogue');
-  return cat.filter(function (x) { return x.id === id; })[0] || cat.filter(function (x) { return /rayon/i.test(x.nom); })[0] || null;
+/* --- Tonneau de production : rayons déclarés depuis le dernier transfert vers le stock --- */
+function tonneau_() { return Number(getParam_('tonneauProd')) || 0; }
+function ajusterTonneau_(d) { setParam_('tonneauProd', String(Math.max(0, arrondi_(tonneau_() + d)))); }
+function produitTonneau_() {
+  const cat = lire_('Catalogue'), id = getParam_('produitTonneau');
+  return cat.filter(function (x) { return x.id === id; })[0] || cat.filter(function (x) { return /rayon/i.test(x.nom); })[0] || cat[0] || {};
 }
+/** Le salarié touche-t-il la prime de récolte ? (« fixe » = non) */
+function avecPrime_(e) { return e.modeSalaire !== 'fixe'; }
+const APRES_ = '>';   // préfixe de semaine des récoltes déclarées après l'arrêt des salaires (rattachées à la semaine suivante à la clôture)
+function arretSalaires_() {
+  try { const a = JSON.parse(getParam_('arretSalaires') || 'null'); return a && a.semaine === semaine_() ? a : null; } catch (e) { return null; }
+}
+function dateFr_(d) { const x = String(d || '').split('-'); return x.length === 3 ? x[2] + '/' + x[1] + '/' + x[0] : d; }
+/** Les 3 meilleurs récolteurs d'une semaine (rayons déclarés, par compte). */
+function top3_(sem) {
+  const m = {};
+  lire_('RecoltesMiel').forEach(function (r) { if (r.semaine === sem) { const x = m[r.compteId] = m[r.compteId] || { compteId: r.compteId, nom: r.nom, rayons: 0 }; x.rayons = arrondi_(x.rayons + r.quantite); } });
+  let l = Object.keys(m).map(function (k) { return m[k]; });
+  if (!l.length) l = lire_('HistSalaires').filter(function (h) { return h.semaine === sem && h.compteId && h.rayons > 0; }).map(function (h) { return { compteId: h.compteId, nom: h.nom, rayons: h.rayons }; });
+  return l.filter(function (x) { return x.rayons > 0; }).sort(function (x, y) { return y.rayons - x.rayons || x.nom.localeCompare(y.nom, 'fr'); }).slice(0, 3);
+}
+/** Lignes de salaire de la semaine en cours (ce qui est dû, ce qui est payé). */
+function lignesSalaires_(effectifs, depenses) {
+  const rs = recoltesSemaine_();
+  return effectifs.filter(function (e) { return e.actif; }).map(function (e) {
+    const rayons = e.compteId ? (rs[e.compteId] || 0) : 0, avec = avecPrime_(e);
+    const paye = arrondi_(depenses.filter(function (d) { return d.categorie === 'Salaire' && d.employeId === e.id; }).reduce(function (s, d) { return s + d.montant; }, 0));
+    return { semaine: semaine_(), employeId: e.id, nom: e.nom, compteId: e.compteId, fixe: Number(e.salaire) || 0, avecPrime: avec, rayons: rayons, prime: avec ? primeRecolte_(rayons) : 0, du: salaireSemaine_(e, rs), paye: paye };
+  });
+}
+/** Les salaires des semaines passées : la photo prise à la clôture, ou à défaut une estimation (semaines d'avant l'onglet Salariés). */
+function salairesPasses_() {
+  const hist = lire_('HistSalaires'), bilans = lire_('HistBilans').sort(function (x, y) { return x.debut < y.debut ? 1 : -1; }).slice(0, SALAIRES_HISTO_SEMAINES);
+  let effectifs = null, recoltes = null, depHist = null;
+  return bilans.map(function (b) {
+    let lignes = hist.filter(function (h) { return h.semaine === b.debut; }), estime = false;
+    if (!lignes.length) {
+      estime = true;
+      effectifs = effectifs || lire_('Effectifs'); recoltes = recoltes || lire_('RecoltesMiel'); depHist = depHist || lire_('HistDepenses');
+      const rs = {}; recoltes.forEach(function (r) { if (r.semaine === b.debut) rs[r.compteId] = arrondi_((rs[r.compteId] || 0) + r.quantite); });
+      lignes = effectifs.map(function (e) {
+        const rayons = e.compteId ? (rs[e.compteId] || 0) : 0, avec = avecPrime_(e);
+        const paye = arrondi_(depHist.filter(function (d) { return d.semaine === b.debut && d.categorie === 'Salaire' && d.employeId === e.id; }).reduce(function (s, d) { return s + d.montant; }, 0));
+        return { employeId: e.id, nom: e.nom, compteId: e.compteId, fixe: Number(e.salaire) || 0, avecPrime: avec, rayons: rayons, prime: avec ? primeRecolte_(rayons) : 0, du: arrondi_((Number(e.salaire) || 0) + (avec ? primeRecolte_(rayons) : 0)), paye: paye };
+      }).filter(function (l) { return l.paye > 0 || l.rayons > 0 || e_actif_(effectifs, l.employeId); });
+    }
+    return { debut: b.debut, fin: b.fin, estime: estime, lignes: lignes, top: top3_(b.debut) };
+  });
+}
+function e_actif_(effectifs, id) { const e = effectifs.filter(function (x) { return x.id === id; })[0]; return !!(e && e.actif); }
 /** Citoyenneté : une dépense par employé actif coché, chaque semaine, au bon tarif (ajoutée, corrigée ou retirée). */
 function synchroCitoyennete_() {
   const eff = lire_('Effectifs'), dep = lire_('Depenses').filter(function (d) { return d.categorie === 'Citoyenneté' && d.employeId; });
@@ -1118,7 +1398,7 @@ function compteurs_(ventes) {
     .sort(function (a, b) { return b.quantite - a.quantite; });
 }
 
-function etat_(moi) {
+function etat_(moi, vue) {
   const a = function (d) { return moi.droits.indexOf(d) >= 0; };
   const catalogue = lire_('Catalogue');
   const ventes = lire_('Ventes');
@@ -1133,6 +1413,7 @@ function etat_(moi) {
     semaine: { debut: getParam_('debutSemaine') },
     sceauVersion: getParam_('sceauVersion'),
     blasonVersion: getParam_('blasonVersion'),
+    signatureVersion: getParam_('signatureVersion'),
     discordActif: moi.droits.indexOf('comptes') >= 0 ? discordActif_() : undefined,
     discordRecolteActif: moi.droits.indexOf('comptes') >= 0 ? discordRecolteActif_() : undefined,
     catalogue: catalogue.map(function (p) {
@@ -1154,24 +1435,30 @@ function etat_(moi) {
     const x = w[r.compteId] = w[r.compteId] || { compteId: r.compteId, nom: r.nom, quantite: 0 };
     x.quantite = arrondi_(x.quantite + r.quantite);
   });
-  const prR = produitRecolte_();
   etat.recolte = {
     semaine: sem, tous: tous, paquet: RECOLTE_PAQUET, seuil: SALAIRE_SEUIL, base: SALAIRE_BASE, prime: SALAIRE_PRIME,
-    produit: prR ? { id: prR.id, nom: prR.nom } : null,
     lignes: rec.filter(function (r) { return r.semaine === sem; }).map(function (r) { return { id: r.id, date: r.date, compteId: r.compteId, nom: r.nom, quantite: r.quantite, par: r.par, cree: String(r.cree || '').replace(/^'/, '') }; }).reverse(),
     historique: Object.keys(parSemaine).filter(function (w) { return w !== sem; }).sort().reverse().slice(0, RECOLTE_HISTO_SEMAINES).map(function (w) {
       return { semaine: w, membres: Object.keys(parSemaine[w]).map(function (k) { return parSemaine[w][k]; }).sort(function (x, y) { return y.quantite - x.quantite; }) };
-    })
+    }).filter(function (w) { return w.semaine.charAt(0) !== APRES_; }),
+    arret: arretSalaires_(),
+    apresArret: rec.filter(function (r) { return r.semaine === APRES_ + sem; }).map(function (r) { return { id: r.id, date: r.date, compteId: r.compteId, nom: r.nom, quantite: r.quantite, par: r.par, cree: String(r.cree || '').replace(/^'/, '') }; }).reverse()
   };
   if (tous) etat.recolte.membres = lire_('Comptes').filter(function (x) { return x.actif; }).map(function (x) { return { id: x.id, nom: x.nom }; }).sort(function (x, y) { return x.nom.localeCompare(y.nom, 'fr'); });
   if (a('commandes')) {
     // Ordre d'arrivée : date de la commande, puis ordre d'enregistrement (ordre des lignes de la feuille).
+    etat.contrats = contratsPublics_();
+    etat.contratModele = { clauses: getParam_('contratClauses') || CLAUSES_DEFAUT_, signataire: getParam_('contratSignataire') || '', titre: getParam_('contratTitre') || 'Co-Gérante', jours: JOURS_, suspensions: SUSPENSIONS_ };
     etat.commandes = lire_('Commandes').map(function (c, i) { c.lignes = lignesCommande_(c); c.rang = i; c.heureLivraison = String(c.heureLivraison || '').replace(/^'/, ''); return c; })
       .sort(function (x, y) { return x.date < y.date ? -1 : x.date > y.date ? 1 : x.rang - y.rang; });
     etat.membres = lire_('Comptes').filter(function (x) { return x.actif; }).map(function (x) { return { id: x.id, nom: x.nom }; })
       .sort(function (x, y) { return x.nom.localeCompare(y.nom, 'fr'); });
   }
   if (a('stock')) etat.recettes = lireRecettes_();
+  if (a('stock')) {
+    const pt = produitTonneau_();
+    etat.tonneau = { declare: tonneau_(), produitId: pt.id || '', transferts: lire_('Transferts').slice(-12).reverse() };
+  }
   if (a('stock')) etat.mouvements = tri(lire_('Mouvements')).slice(0, 50);
   if (a('finances')) {
     etat.bilan = { ca: b.ca, depenses: b.depenses, salaires: b.salaires, benefice: b.benefice, nbVentes: b.nbVentes };
@@ -1194,6 +1481,16 @@ function etat_(moi) {
     });
     etat.comptesListe = lire_('Comptes').map(function (c) { return { id: c.id, nom: c.nom, actif: c.actif }; }).sort(function (x, y) { return x.nom.localeCompare(y.nom, 'fr'); });
     etat.tarifsCitoyennete = CITOYENNETE_TARIFS;
+    etat.effectifs.forEach(function (x) { const src = effectifs.filter(function (y) { return y.id === x.id; })[0]; x.avecPrime = avecPrime_(src); if (!x.avecPrime) { x.prime = 0; } });
+    const primes = lire_('PrimesRecolte');
+    const parSem = function (s) { return primes.filter(function (x) { return x.semaine === s; }).sort(function (x, y) { return x.rang - y.rang; }); };
+    etat.salaires = {
+      semaine: sem, arret: arretSalaires_(), partage: PRIME_TOP3, seuil: SALAIRE_SEUIL, taux: SALAIRE_PRIME,
+      courante: { debut: sem, lignes: lignesSalaires_(effectifs, depenses), top: top3_(sem), prime: parSem(sem) },
+      passees: vue === 'salaries' ? salairesPasses_().map(function (w) { w.prime = parSem(w.debut); return w; }) : null,
+      rayonsParCompte: recoltesSemaine_(),
+      depensesIds: depenses.map(function (d) { return d.id; })
+    };
   }
   if (a('tresorerie')) {
     const t = tri(lire_('Tresorerie'));
@@ -1202,7 +1499,7 @@ function etat_(moi) {
   if (a('comptes') || a('grades')) {
     etat.comptes = lire_('Comptes').map(function (c) { return { id: c.id, identifiant: c.identifiant, nom: c.nom, role: c.role, actif: c.actif }; });
   }
-  if (a('historique')) etat.journal = lireJournal_(JOURNAL_MAX_AFFICHE);
+  if (a('historique') && vue === 'historique') etat.journal = lireJournal_(JOURNAL_MAX_AFFICHE);
   if (a('finances')) {
     etat.historique = lire_('HistBilans').sort(function (x, y) { return x.debut < y.debut ? 1 : -1; });
   }
@@ -1228,6 +1525,12 @@ function clotureAutomatique() {
 
 function cloturer_(par) {
   const debut = getParam_('debutSemaine') || aujourdhui_();
+  // Salaires restés impayés : un mot sur Discord pour ne pas les oublier (« Payer en retard » dans l'onglet Salariés).
+  try {
+    const impayes = lignesSalaires_(lire_('Effectifs'), lire_('Depenses')).filter(function (l) { return l.du > l.paye; });
+    if (impayes.length && discordActif_()) envoyerDiscord_({ embeds: [{ title: '⚠ Semaine du ' + dateFr_(debut) + ' clôturée : salaires non payés', color: 0x8C2A1C,
+      description: impayes.map(function (l) { return '• **' + l.nom + '** — ' + arrondi_(l.du - l.paye) + ' ' + DEVISE; }).join('\n').slice(0, 3800) + '\n\nÀ régler avec « Payer en retard » dans l\'onglet Salariés.' }] });
+  } catch (e) {}
   const fin = aujourdhui_();
   const ventes = lire_('Ventes');
   const depenses = lire_('Depenses');
@@ -1245,9 +1548,14 @@ function cloturer_(par) {
   ajouterPlusieurs_('HistDepenses', depenses.map(function (d) { d.semaine = debut; return d; }));
   ajouterPlusieurs_('HistStock', catalogue.map(function (p) { return { semaine: debut, produitId: p.id, produit: p.nom, stockFinal: p.stock }; }));
 
+  ajouterPlusieurs_('HistSalaires', lignesSalaires_(lire_('Effectifs'), depenses).map(function (l) { l.id = nouvelId_('H'); l.semaine = debut; return l; }));
+
   // Le stock n'est pas remis à zéro : il continue d'une semaine à l'autre (une photo est archivée dans HistStock).
   ONGLETS_HEBDO.forEach(vider_);
   setParam_('debutSemaine', fin);
+  // Récoltes déclarées après l'arrêt des salaires : elles ouvrent la nouvelle semaine.
+  lire_('RecoltesMiel').filter(function (x) { return x.semaine === APRES_ + debut; }).forEach(function (x) { modifier_('RecoltesMiel', x.id, { semaine: fin }); });
+  setParam_('arretSalaires', '');
   synchroCitoyennete_();   // la citoyenneté de la nouvelle semaine entre aussitôt dans ses dépenses
   purger_();
 }
@@ -1316,6 +1624,74 @@ function envoyerDiscordFichier_(message, nomFichier, base64) {
   }
 }
 
+/** Annonce le podium d'une semaine (et la prime s'il y en a une) sur le salon de la récolte. */
+function annoncerTop3_(sem, top, montant) {
+  if (!discordRecolteActif_()) return 'aucun webhook';
+  const med = ['🥇', '🥈', '🥉'], net = function (t) { return String(t || '').replace(/([*_~`|>\\])/g, '\\$1'); };
+  return envoyerDiscord_({ embeds: [{
+    title: '🏆 Meilleurs récolteurs — semaine du ' + dateFr_(sem), color: 0xD99A1E,
+    description: top.map(function (t, i) { return med[i] + ' **' + net(t.nom) + '** — ' + t.rayons + ' rayons' + (montant ? ' · prime de **' + arrondi_(montant * PRIME_TOP3[i] / 100) + ' ' + DEVISE + '**' : ''); }).join('\n'),
+    footer: { text: montant ? 'Prime totale : ' + montant + ' ' + DEVISE + ' (50 / 30 / 20 %)' : 'Bravo à tous les récolteurs !' }
+  }] }, 'DISCORD_WEBHOOK_RECOLTE');
+}
+
+/* --- Contrats clients --- */
+const JOURS_ = ['Sundas', 'Mondas', 'Tirdas', 'Middas', 'Turdas', 'Fredas', 'Loredas'];
+const SUSPENSIONS_ = { economique: 'raison économique', force: 'force majeure', deces: 'décès d\'une des parties', prix: 'prix à renégocier' };
+const CLAUSES_DEFAUT_ = 'Ce contrat est transférable en cas de changement de propriétaire des deux parties et d\'un commun accord. Ce contrat est suspendu en cas de décès d\'un des deux parties jusqu\'à reprise de l\'activité par un repreneur. Ce contrat est suspendu en cas de fluctuation des prix d\'un ordre de 30% ou plus, jusqu\'à renégociation des prix. Ce contrat est suspendable jusqu\'à deux semaines consécutifs en cas de raison économique (période creuse…) par l\'une des deux parties, si la déclaration est faite avant le Mondas de la semaine de la livraison. Ce contrat est annulable d\'un commun accord entre les deux parties. Ce contrat est annulé si le client revend les pots de miels achetés. Ce contrat est suspendu en cas de force majeure (engeance, banditisme, intervention daedrique, guerre…).';
+function contrat_(id) { const k = lire_('Contrats').filter(function (x) { return x.id === String(id); })[0]; if (!k) throw new Error('Contrat introuvable.'); return k; }
+function histo_(k) { try { const h = JSON.parse(k.historique || '[]'); return Array.isArray(h) ? h : []; } catch (e) { return []; } }
+function ajouterJours_(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function lundiDe_(iso) { const d = new Date(iso + 'T12:00:00Z'); return ajouterJours_(iso, -((d.getUTCDay() + 6) % 7)); }
+function lundiSuivant_() { return ajouterJours_(lundiDe_(aujourdhui_()), 7); }
+/** Date de la livraison du contrat dans la semaine (Mondas → Sundas) qui contient « iso ». */
+function livraisonDe_(k, iso) { return ajouterJours_(lundiDe_(iso), (Number(k.jour) + 6) % 7); }
+/** Le contrat est-il en vigueur pour une livraison à cette date ? (une suspension économique s'arrête d'elle-même) */
+function enVigueur_(k, date) {
+  if (k.statut === 'annule' || date < k.debut) return false;
+  if (k.statut === 'suspendu') return !!k.suspenduJusqu && date > k.suspenduJusqu;
+  return true;
+}
+function commandeSemaine_(k) {
+  const l = livraisonDe_(k, aujourdhui_());
+  return lire_('Commandes').filter(function (c) { return c.contratId === k.id && c.livrerPour === l && c.statut !== 'Annulée'; })[0]
+    || lire_('Commandes').filter(function (c) { return c.contratId === k.id && c.livrerPour === l; })[0] || null;
+}
+function commandeContrat_(k, lignes, livrer, par) {
+  return { id: nouvelId_('C'), date: aujourdhui_(), client: (k.article || '') + k.client, lieu: k.lieux, produitId: lignes.length === 1 ? lignes[0].produitId : '', produit: resumeLignes_(lignes),
+    quantite: arrondi_(lignes.reduce(function (s, x) { return s + x.quantite; }, 0)), prix: arrondi_(lignes.reduce(function (s, x) { return s + x.prix; }, 0)),
+    livrerPour: livrer, statut: 'En attente', par: par, venteId: '', lignes: JSON.stringify(lignes), livreLe: '', zone: k.zone || 'breche', heureLivraison: '', livreurId: '', livreur: '', contratId: k.id };
+}
+/** Contrats dont la livraison de la semaine n'a pas encore sa commande. */
+function livraisonsAFaire_() {
+  const auj = aujourdhui_(), cmds = lire_('Commandes');
+  return lire_('Contrats').filter(function (k) {
+    const l = livraisonDe_(k, auj);
+    return enVigueur_(k, l) && !cmds.some(function (c) { return c.contratId === k.id && c.livrerPour === l; });
+  });
+}
+/** Crée la commande de la semaine de chaque contrat en vigueur (une seule fois), en appliquant la nouvelle quantité si elle est due. */
+function creerLivraisonsContrats_() {
+  const auj = aujourdhui_();
+  livraisonsAFaire_().forEach(function (k) {
+    const l = livraisonDe_(k, auj);
+    let q = k.quantite;
+    if (k.qteSuivante && k.qteDes && l >= k.qteDes) { q = k.qteSuivante; modifier_('Contrats', k.id, { quantite: q, qteSuivante: '', qteDes: '' }); }
+    if (k.statut === 'suspendu') modifier_('Contrats', k.id, { statut: 'actif', suspension: '', suspenduJusqu: '', motif: '' });   // fin d'une suspension de 1 ou 2 semaines
+    const pr = lire_('Catalogue').filter(function (x) { return x.id === k.produitId; })[0] || { id: k.produitId, nom: k.designation };
+    ajouter_('Commandes', commandeContrat_(k, [{ produitId: pr.id, produit: pr.nom, quantite: q, prix: arrondi_(q * k.prix) }], l, 'Contrat ' + k.numero));
+  });
+}
+function contratsPublics_() {
+  const auj = aujourdhui_(), cmds = lire_('Commandes');
+  return lire_('Contrats').map(function (k) {
+    const l = livraisonDe_(k, auj), cmd = cmds.filter(function (c) { return c.contratId === k.id && c.livrerPour === l; })[0];
+    const livrees = cmds.filter(function (c) { return c.contratId === k.id && c.statut === 'Livrée'; });
+    return Object.assign({}, k, { historique: histo_(k), enVigueur: enVigueur_(k, l), livraison: { date: l, commandeId: cmd ? cmd.id : '', statut: cmd ? cmd.statut : '', prix: cmd ? cmd.prix : 0, quantite: cmd ? cmd.quantite : 0 },
+      nbLivrees: livrees.length, totalLivre: arrondi_(livrees.reduce(function (s, c) { return s + c.prix; }, 0)) });
+  }).reverse();
+}
+
 /** Webhook séparé pour les annonces de la récolte. */
 function discordRecolteActif_() {
   return !!PropertiesService.getScriptProperties().getProperty('DISCORD_WEBHOOK_RECOLTE');
@@ -1359,7 +1735,7 @@ function autoriserDiscord() {
 }
 
 /** Image du sceau pour les devis et factures (chargée seulement quand on génère un document). */
-const IMAGES_DOC = { sceau: 'Sceau', blason: 'Blason' };
+const IMAGES_DOC = { sceau: 'Sceau', blason: 'Blason', signature: 'Signature' };
 function nomImage_(n) {
   if (!IMAGES_DOC[n]) throw new Error('Image inconnue.');
   return n;
@@ -1486,6 +1862,23 @@ function decrireAction_(action, p) {
     case 'commande.supprimer': c = trouve('Commandes', p.id); return ['Commande supprimée', c.client + ' — ' + c.prix + ' ' + DEVISE];
     case 'depense.ajouter': return ['Dépense', p.categorie + (p.libelle ? ' : ' + p.libelle : '') + ' — ' + p.montant + ' ' + DEVISE];
     case 'depense.supprimer': v = trouve('Depenses', p.id); return ['Dépense supprimée', v.categorie + ' : ' + v.libelle + ' — ' + v.montant + ' ' + DEVISE];
+    case 'salarie.ajouter': return ['Salarié ajouté', p.nom + ' — ' + p.salaire + ' ' + DEVISE + ' / semaine' + (p.prime === false ? ', sans prime' : ' + prime de récolte') + (p.identifiant ? ', compte « ' + p.identifiant + ' »' : '')];
+    case 'effectif.prime': v = trouve('Effectifs', p.id); return [p.prime === false ? 'Prime de récolte retirée' : 'Prime de récolte accordée', v.nom || '?'];
+    case 'salaire.payerRetard': v = lire_('HistSalaires').filter(function (x) { return x.id === p.id; })[0] || {}; return ['Salaire en retard payé', (v.nom || '?') + ' — semaine du ' + frD(v.semaine)];
+    case 'membre.salarier': v = trouve('Comptes', p.compteId); return ['Compte rendu salarié', (v.nom || '?') + ' — ' + p.salaire + ' ' + DEVISE + ' / semaine' + (p.prime === false ? ', sans prime' : ' + prime')];
+    case 'stock.inventaire': return ['Inventaire du tonneau de stockage', (p.lignes || []).filter(function (l) { return l.quantite !== '' && l.quantite !== undefined; }).map(function (l) { return nomP(l.produitId) + ' → ' + l.quantite; }).join(', ').slice(0, 300)];
+    case 'tonneau.transferer': return ['Transfert des tonneaux', tonneau_() + ' déclarés → ' + p.reel + ' transférés'];
+    case 'top3.annoncer': return ['Top 3 annoncé sur Discord', 'semaine du ' + frD(p.semaine)];
+    case 'contrat.enregistrer': return [p.id ? 'Contrat modifié' : 'Contrat établi', (p.article || '') + p.client + ' — ' + p.quantite + ' ' + p.unite + ' chaque ' + JOURS_[Number(p.jour)]];
+    case 'contrat.suspendre': v = trouve('Contrats', p.id); return ['Contrat suspendu', (v.numero || '') + ' ' + (v.client || '') + ' — ' + (SUSPENSIONS_[p.type] || '')];
+    case 'contrat.reprendre': v = trouve('Contrats', p.id); return ['Contrat repris', (v.numero || '') + ' ' + (v.client || '')];
+    case 'contrat.annuler': v = trouve('Contrats', p.id); return ['Contrat annulé', (v.numero || '') + ' ' + (v.client || '')];
+    case 'contrat.supplement': v = trouve('Contrats', p.id); return ['Supplément de contrat', (v.client || '') + ' — +' + p.quantite + ' ' + (v.unite || '')];
+    case 'contrat.reglages': return ['Modèle des contrats modifié', ''];
+    case 'salaires.arreter': return ['Salaires arrêtés', 'semaine du ' + frD(semaine_())];
+    case 'salaires.reprendre': return ['Compte des salaires repris', 'semaine du ' + frD(semaine_())];
+    case 'prime.donner': return ['Prime des meilleurs récolteurs', p.montant + ' ' + DEVISE + ' — semaine du ' + frD(p.semaine)];
+    case 'prime.annuler': return ['Prime des meilleurs récolteurs annulée', 'semaine du ' + frD(p.semaine)];
     case 'effectif.ajouter': return ['Employé ajouté', p.nom + (p.poste ? ' (' + p.poste + ')' : '') + ' — ' + p.salaire + ' ' + DEVISE + ' / semaine + prime de récolte'];
     case 'effectif.modifier': return ['Employé modifié', p.nom + (p.poste ? ' (' + p.poste + ')' : '') + ' — ' + p.salaire + ' ' + DEVISE + ' / semaine + prime de récolte' + (p.actif === false ? ', inactif' : '')];
     case 'effectif.supprimer': return ['Employé retiré', trouve('Effectifs', p.id).nom || '?'];

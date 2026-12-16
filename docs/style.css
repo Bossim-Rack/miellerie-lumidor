@@ -321,3 +321,104 @@ dialog::backdrop { background: rgba(26, 14, 6, .7); }
 .histo-recolte td { padding: 3px 8px; border-bottom: 1px dotted var(--reglure); }
 select.citoy { min-width: 110px; }
 @media (max-width: 640px) { .recolte-compteur { border-right: 0; border-bottom: 1px solid var(--reglure); width: 100%; } }
+
+/* ---------- Salariés ---------- */
+.sem-nav { display: flex; align-items: center; gap: 6px; }
+.sem-nav select { width: auto; min-width: 250px; }
+.sem-nav .btn[disabled] { opacity: .35; cursor: default; }
+.bandeau-arret { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; border-left: 4px solid var(--rubrique) !important; }
+.bandeau-arret.ouvert { border-left-color: var(--or) !important; }
+.bandeau-arret > div { flex: 1 1 320px; }
+tr.paye td { background: rgba(63, 106, 42, .07); }
+.top3 .podium { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: end; margin-top: 6px; }
+.top3 .marche { text-align: center; padding: 12px 10px 14px; border: 1px solid var(--ligne); border-top: 3px solid var(--or); background: rgba(239, 220, 174, .35); }
+.top3 .marche.m1 { padding-top: 22px; border-top-width: 5px; background: rgba(217, 180, 94, .28); }
+.top3 .marche.m3 { border-top-color: var(--miel-fonce); }
+.top3 .medaille { font-size: 2rem; line-height: 1; }
+.top3 .qui { font-family: var(--titre); font-size: 1.2rem; margin-top: 6px; }
+.top3 .combien { color: var(--doux); font-style: italic; }
+.top3 .part { margin-top: 6px; font-weight: 600; }
+.prime-apercu { display: grid; gap: 4px; margin-top: 6px; }
+.ajout-salarie, .ajout-compte { margin: 6px 0 14px; }
+.ajout-salarie > summary, .ajout-compte > summary { list-style: none; display: inline-block; cursor: pointer; }
+.ajout-salarie > summary::-webkit-details-marker, .ajout-compte > summary::-webkit-details-marker { display: none; }
+.form-salarie { margin-top: 12px; display: grid; gap: 12px; }
+.form-salarie .case-prime { flex-direction: row; display: flex; align-items: center; gap: 8px; align-self: end; padding-bottom: 8px; }
+.form-salarie .case-prime input, .interrupteur input { width: auto; }
+.compte-salarie { border: 1px dashed var(--ligne); padding: 6px 12px 10px; }
+.compte-salarie legend { font-family: var(--titre); font-style: italic; color: var(--doux); padding: 0 6px; }
+.interrupteur { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+@media (max-width: 640px) { .top3 .podium { grid-template-columns: 1fr; } .sem-nav select { min-width: 0; flex: 1; } }
+
+/* ---------- Sous-onglets (onglets regroupés) ---------- */
+.sous-onglets { display: flex; gap: 0; flex-wrap: wrap; border-bottom: 1px solid rgba(42, 29, 18, .35); margin: -6px 0 0; }
+.sous-onglets button {
+  border: 0; background: none; cursor: pointer; padding: 8px 18px 9px; margin-bottom: -1px;
+  font: italic 400 1.1rem var(--titre); color: var(--doux); border-bottom: 3px solid transparent;
+}
+.sous-onglets button:hover { color: var(--encre); }
+.sous-onglets button.actif { color: var(--rubrique); font-style: normal; border-bottom-color: var(--rubrique); }
+.sous-onglets button:focus-visible { outline: 2px solid var(--or); outline-offset: 2px; }
+
+/* ---------- Membres ---------- */
+.alerte-ligne { margin: 0 0 12px; padding: 8px 12px; border-left: 4px solid var(--rubrique); background: rgba(140, 42, 28, .07); }
+.badge.alerte-membre { color: var(--rubrique); margin: 4px 0 0; }
+tr.a-verifier td { background: rgba(140, 42, 28, .05); }
+.champs-salaire.cache { display: none; }
+.compte-salarie legend .case-prime { display: inline-flex; gap: 6px; align-items: center; font-style: normal; color: var(--encre); }
+
+/* ---------- Tonneaux ---------- */
+.tonneau-schema { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 16px; align-items: center; }
+.tonneau { text-align: center; padding: 14px 10px; border: 1px solid var(--ligne); border-radius: 40px / 14px; background: linear-gradient(90deg, rgba(138, 100, 24, .14), rgba(217, 180, 94, .2) 50%, rgba(138, 100, 24, .14)); }
+.tonneau.prod { border-color: var(--or); }
+.tonneau .lib { display: block; font-family: var(--titre); font-style: italic; color: var(--doux); font-size: .95rem; }
+.tonneau strong { display: block; font-family: var(--titre); font-size: 2rem; color: var(--miel-fonce); line-height: 1.2; }
+.transferts { margin-top: 14px; }
+.transferts > summary { cursor: pointer; font-family: var(--titre); font-style: italic; color: var(--doux); margin-bottom: 8px; }
+.inv-q { width: 110px; text-align: right; }
+@media (max-width: 760px) { .tonneau-schema { grid-template-columns: 1fr; } }
+
+/* ---------- Accueil : à faire ---------- */
+.a-faire ul { list-style: none; margin: 0; padding: 0; }
+.a-faire li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0 8px 12px; border-bottom: 1px solid var(--reglure); border-left: 3px solid var(--or); }
+.a-faire li.urgent { border-left-color: var(--rubrique); }
+.a-faire li:last-child { border-bottom: 0; }
+
+/* ---------- Contrats ---------- */
+.filtres-contrats { display: flex; gap: 6px; margin: 0 0 14px; }
+.carte.contrat h3 { margin: 0; }
+.contrat-termes { margin: 8px 0 4px; font-size: 1.08rem; }
+.contrat-semaine { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--or); background: rgba(217, 180, 94, .12); }
+.pastille-c { font-family: var(--titre); font-style: italic; padding: 2px 10px; border: 1px solid; white-space: nowrap; }
+.pastille-c.actif { color: #3f6a2a; border-color: rgba(63, 106, 42, .5); }
+.pastille-c.suspendu { color: #8a6418; border-color: rgba(138, 100, 24, .5); }
+.pastille-c.annule { color: var(--rubrique); border-color: rgba(140, 42, 28, .4); }
+.contrat-histo { margin-top: 10px; }
+.contrat-histo summary { cursor: pointer; font-style: italic; color: var(--doux); }
+.contrat-histo ul { margin: 6px 0 0; padding-left: 18px; }
+.badge-contrat { font-size: .8rem; font-family: var(--titre); padding: 0 6px; border: 1px solid var(--or); color: var(--miel-fonce); white-space: nowrap; }
+.ct-apercu { margin-top: 6px; font-style: italic; }
+#f-contrat-modele textarea { width: 100%; font: inherit; }
+
+/* ---------- Contrats : la carte est la miniature du vrai contrat ---------- */
+.ct-liste { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 28px 24px; }
+.ct-bloc { display: flex; flex-direction: column; gap: 10px; }
+.ct-vignette { position: relative; margin: 0; cursor: zoom-in; aspect-ratio: 707 / 1000; background: #1b1714; box-shadow: 0 8px 20px rgba(20, 12, 4, .35); transition: transform .15s ease, box-shadow .15s ease; }
+.ct-vignette:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(20, 12, 4, .4); }
+.ct-vignette:focus-visible { outline: 3px solid var(--or); outline-offset: 3px; }
+.ct-vignette img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s ease; }
+.ct-vignette img.pret { opacity: 1; }
+.ct-vignette.annule img { filter: grayscale(.6) brightness(.92); }
+.ct-cachet {
+  position: absolute; bottom: 9%; right: 7%; transform: rotate(-9deg);
+  min-width: 96px; padding: 7px 12px; text-align: center; border-radius: 50%;
+  font-family: "MedievalSharp", "IM Fell English SC", serif; font-size: .95rem;
+  color: #fff3d6; background: radial-gradient(circle at 35% 30%, #e5b55a, #b8862a 70%, #8c6418);
+  box-shadow: 0 2px 5px rgba(60, 40, 10, .5), inset 0 0 0 3px rgba(255, 240, 200, .25);
+}
+.ct-cachet small { display: block; font-size: .72rem; font-style: italic; }
+.ct-cachet.suspendu { background: radial-gradient(circle at 35% 30%, #b9a07a, #8a7352 70%, #6b5636); }
+.ct-cachet.annule { background: radial-gradient(circle at 35% 30%, #c0503d, #8c2a1c 70%, #6a1d12); }
+.ct-infos h3 { margin: 4px 0 2px; }
+.ct-infos p { margin: 2px 0; }
+.ct-dessous { padding: 0; }

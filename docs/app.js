@@ -5,6 +5,7 @@
   var S = { jeton: null, etat: null, onglet: 'accueil', detailSemaine: null, recetteEdit: null, semaineTreso: '', archiveTreso: null, rapportAffiche: null, filtreJournal: { par: '', action: '', texte: '' } };
   try { S.jeton = sessionStorage.getItem('miel_jeton'); } catch (e) {}
   try { S.onglet = sessionStorage.getItem('miel_onglet') || 'accueil'; } catch (e) {}
+  if (S.onglet === 'effectifs') S.onglet = 'salaries';   // ancien nom de l'onglet
 
   var ONGLETS = [
     { id: 'accueil',    label: 'Accueil & catalogue', droit: null },
@@ -14,10 +15,24 @@
     { id: 'commandes',  label: 'Commandes',           droit: 'commandes' },
     { id: 'depenses',   label: 'Dépenses',            droit: 'depenses' },
     { id: 'tresorerie', label: 'Trésorerie',          droit: 'finances' },
-    { id: 'effectifs',  label: 'Effectifs & salaires', droit: 'effectifs' },
+    { id: 'contrats',   label: 'Contrats',            droit: 'commandes' },
+    { id: 'salaries',   label: 'Salariés',            droit: ['effectifs', 'comptes', 'grades'] },
     { id: 'historique', label: 'Historique',          droit: 'historique' },
-    { id: 'comptes',    label: 'Comptes',             droit: ['comptes', 'grades'] }
+    { id: 'comptes',    label: 'Réglages',            droit: 'comptes' }
   ];
+  /** Onglets regroupés : un onglet en haut, des sous-onglets dans la page (S.onglet reste l'identifiant du sous-onglet affiché). */
+  var GROUPES = [
+    { id: 'accueil',  label: 'Accueil & catalogue', sous: ['accueil'] },
+    { id: 'recolte',  label: 'Récolte & stock',     sous: ['recolte', 'stock'] },
+    { id: 'ventes',   label: 'Ventes & commandes',  sous: ['ventes', 'commandes', 'contrats'] },
+    { id: 'finances', label: 'Trésorerie & dépenses', sous: ['tresorerie', 'depenses'] },
+    { id: 'salaries', label: 'Salariés',            sous: ['salaries'] },
+    { id: 'historique', label: 'Historique',        sous: ['historique'] },
+    { id: 'comptes',  label: 'Réglages',            sous: ['comptes'] }
+  ];
+  var LIB_SOUS = { recolte: 'Récolte — tonneau de production', stock: 'Stock — tonneau de stockage', ventes: 'Ventes', commandes: 'Commandes', contrats: 'Contrats', tresorerie: 'Trésorerie & bilan', depenses: 'Dépenses' };
+  function groupeDe(id) { return GROUPES.filter(function (g) { return g.sous.indexOf(id) >= 0; })[0] || GROUPES[0]; }
+  function sousVisibles(g) { return g.sous.filter(function (id) { var o = ONGLETS.filter(function (x) { return x.id === id; })[0]; return o && a(o.droit); }); }
 
   /* ---------- Utilitaires ---------- */
   var $ = function (s, r) { return (r || document).querySelector(s); };
@@ -93,7 +108,7 @@
         toast('Erreur : ' + (e && e.message || e), true);
         if (ok) ok({ ok: false, erreur: String(e && e.message || e) });
       })
-      .api(S.jeton, action, payload || {});
+      .api(S.jeton, action, Object.assign({}, payload || {}, { __vue: S.onglet }));
   }
 
   /* ---------- Connexion ---------- */
@@ -209,20 +224,38 @@
     $('#profil-role').textContent = e.moi.roleLabel;
     var visibles = ONGLETS.filter(function (o) { return a(o.droit); });
     if (!visibles.some(function (o) { return o.id === S.onglet; })) S.onglet = 'accueil';
-    $('#onglets').innerHTML = visibles.map(function (o) {
-      return '<button data-onglet="' + o.id + '" class="' + (o.id === S.onglet ? 'actif' : '') + '">' + esc(o.label) + '</button>';
+    var g = groupeDe(S.onglet), sous = sousVisibles(g);
+    S.dernierSous = S.dernierSous || {}; S.dernierSous[g.id] = S.onglet;
+    $('#onglets').innerHTML = GROUPES.filter(function (x) { return sousVisibles(x).length; }).map(function (x) {
+      return '<button data-groupe="' + x.id + '" class="' + (x === g ? 'actif' : '') + '">' + esc(sousVisibles(x).length > 1 ? x.label : (ONGLETS.filter(function (o) { return o.id === sousVisibles(x)[0]; })[0] || x).label) + '</button>';
     }).join('');
-    $('#vue').innerHTML = VUES[S.onglet]();
+    $('#vue').innerHTML = (sous.length > 1 ? '<nav class="sous-onglets">' + sous.map(function (id) {
+      return '<button data-onglet="' + id + '" class="' + (id === S.onglet ? 'actif' : '') + '">' + esc(LIB_SOUS[id] || id) + '</button>';
+    }).join('') + '</nav>' : '') + VUES[S.onglet]();
     brancher();
   }
 
-  $('#onglets').addEventListener('click', function (ev) {
-    var b = ev.target.closest('[data-onglet]');
-    if (!b) return;
-    S.onglet = b.getAttribute('data-onglet');
+  function changerOnglet(id) {
+    S.onglet = id;
     S.detailSemaine = null; S.recetteEdit = null;
     try { sessionStorage.setItem('miel_onglet', S.onglet); } catch (e) {}
-    rendre();
+    rendre(); window.scrollTo(0, 0); chargerSiBesoin();
+  }
+  /** Le journal et les semaines passées des salaires ne sont envoyés que pour leur onglet : on les demande en l'ouvrant. */
+  function chargerSiBesoin() {
+    var e = S.etat;
+    if ((S.onglet === 'historique' && a('historique') && !e.journal) || (S.onglet === 'salaries' && e.salaires && !e.salaires.passees)) appeler('etat');
+  }
+  $('#vue').addEventListener('click', function (ev) {
+    var b = ev.target.closest('.sous-onglets [data-onglet]');
+    if (b) changerOnglet(b.getAttribute('data-onglet'));
+  });
+  $('#onglets').addEventListener('click', function (ev) {
+    var b = ev.target.closest('[data-groupe]');
+    if (!b) return;
+    var g = GROUPES.filter(function (x) { return x.id === b.getAttribute('data-groupe'); })[0], sous = sousVisibles(g);
+    var dernier = (S.dernierSous || {})[g.id];
+    changerOnglet(sous.indexOf(dernier) >= 0 ? dernier : sous[0]);
   });
 
   function tableau(entetes, lignes, vide) {
@@ -244,6 +277,7 @@
   var VUES = {
     accueil: function () {
       var e = S.etat, h = '';
+      var afaire = aFaire();
       h += '<div class="titre-ligne"><h2>Semaine du ' + dateFr(e.semaine.debut) + '</h2>' +
         (a('finances') ? '<button class="btn" data-act="aller-treso">Voir la trésorerie →</button>' : '') + '</div>';
       if (a('finances') && e.rapport) {
@@ -259,6 +293,9 @@
           '<div class="kpi"><div class="lib">Après taxe (' + qte(rs.taux) + ' %)</div><div class="val ' + signe(rs.net) + '">' + argent(rs.net) + '</div></div>' +
           '</div>';
       }
+      if (afaire.length) h += '<div class="carte a-faire"><h3>À faire</h3><ul>' + afaire.map(function (x) {
+        return '<li class="' + (x.urgent ? 'urgent' : '') + '"><span>' + x.texte + '</span>' + (x.aller ? '<button class="btn petit" data-act="aller" data-v="' + x.aller + '">' + esc(x.bouton || 'Voir') + '</button>' : '') + '</li>';
+      }).join('') + '</ul></div>';
       if (e.compteurs) h += blocCompteurs(e.compteurs, 'Ventes de la semaine par produit');
 
       // Produits disponibles à la vente (actifs et en stock) + carte PDF
@@ -298,13 +335,14 @@
       var miennes = R.lignes.filter(function (l) { return l.compteId === moi; }), monTotal = somme(miennes);
       var primeR = function (r) { return r > R.seuil ? Math.round((r - R.seuil) * R.prime * 100) / 100 : 0; };
       var h = '<div class="titre-ligne"><h2>Récolte — semaine du ' + dateFr(R.semaine) + '</h2><span class="note">Le compteur de chacun repart à zéro à la clôture du lundi.</span></div>';
+      if (R.arret) h += '<div class="carte bandeau-arret"><div><strong>⏸ Salaires de la semaine arrêtés</strong> le ' + esc(R.arret.le) + ' par ' + esc(R.arret.par) + ' : ce que tu déclares maintenant compte pour la semaine prochaine.</div></div>';
       h += '<div class="carte recolte-moi"><div class="recolte-compteur"><span class="lib">Ma récolte cette semaine</span><strong>' + qte(monTotal) + '</strong><span class="lib">rayon' + (monTotal > 1 ? 's' : '') + '</span></div>' +
         '<div class="recolte-actions"><button class="btn primaire recolte-plus" data-act="recolte-plus">+' + R.paquet + ' rayons</button>' +
         '<form id="f-recolte" class="form-ligne">' +
         (R.tous ? '<label>Pour<select name="compteId">' + opts((R.membres || []).map(function (m) { return { id: m.id, label: m.nom }; }), moi) + '</select></label>' : '') +
         '<label>Autre quantité<input name="quantite" type="number" min="1" step="1" placeholder="Ex. 14" required></label><button class="btn">Déclarer</button></form>' +
         (R.tous ? '<p class="note">Le bouton +' + R.paquet + ' et la déclaration vont au membre choisi dans « Pour ».</p>' : '') +
-        '<p class="note">' + (R.produit ? 'Les rayons déclarés entrent dans le stock « ' + esc(R.produit.nom) + ' ».' : 'Aucun produit de stock n\'est relié à la récolte.') +
+        '<p class="note">Tonneau de production : ces rayons comptent pour le salaire, pas pour le stock' + (e.tonneau ? ' (il contient ' + qte(e.tonneau.declare) + ' rayons déclarés en attente de transfert)' : '') + '.' +
         ' Salaire : montant fixe + prime de ' + qte(R.prime) + ' par rayon au-delà de ' + R.seuil + ' rayons dans la semaine.</p></div></div>';
       // récapitulatif de la semaine (tout le monde pour les intendants)
       if (R.tous) {
@@ -316,6 +354,12 @@
             return '<tr><td>' + esc(x.nom) + (k === moi ? ' <span class="note">(toi)</span>' : '') + '</td><td class="num"><strong>' + qte(x.q) + '</strong></td><td class="num">' + x.n + '</td><td class="num">' + (primeR(x.q) ? '+ ' + argent(primeR(x.q)) : '<span class="note">—</span>') + '</td></tr>'; }),
             'Personne n\'a encore déclaré de récolte cette semaine.') + '</div>';
       }
+      var apres = (R.apresArret || []).filter(function (l) { return R.tous || l.compteId === moi; });
+      if (apres.length) h += '<div class="carte"><h3>Déclarées après l\'arrêt — pour la semaine prochaine</h3>' +
+        tableau(['Date'].concat(R.tous ? ['Membre'] : [], ['#Rayons', 'Saisi par', '#']), apres.map(function (l) {
+          return '<tr><td>' + dateFr(l.date) + '</td>' + (R.tous ? '<td>' + esc(l.nom) + '</td>' : '') + '<td class="num"><strong>' + qte(l.quantite) + '</strong></td><td class="note">' + esc(l.par) + '</td>' +
+            '<td class="num"><span class="groupe-btn" style="justify-content:flex-end"><button class="btn petit" data-act="recolte-modif" data-id="' + l.id + '">Modifier</button><button class="btn petit danger" data-act="recolte-suppr" data-id="' + l.id + '">Retirer</button></span></td></tr>';
+        })) + '</div>';
       var lignes = R.tous ? R.lignes : miennes;
       h += '<div class="carte"><h3>' + (R.tous ? 'Toutes les déclarations de la semaine' : 'Mes déclarations de la semaine') + '</h3>' +
         tableau(['Date'].concat(R.tous ? ['Membre'] : [], ['#Rayons', 'Saisi par', '#']), lignes.map(function (l) {
@@ -329,10 +373,8 @@
           return '<details' + (H.indexOf(w) === 0 ? ' open' : '') + '><summary><span>Semaine du ' + dateFr(w.semaine) + '</span><strong>' + qte(tot) + ' rayons</strong></summary>' +
             (R.tous ? '<table><tbody>' + w.membres.map(function (m) { return '<tr><td>' + esc(m.nom) + '</td><td class="num">' + qte(m.quantite) + '</td></tr>'; }).join('') + '</tbody></table>' : '') + '</details>';
         }).join('') + '</div>' : '<p class="note">Rien pour l\'instant : l\'historique se remplit à chaque nouvelle semaine.</p>') + '</div>';
-      if (a('stock.definir')) {
-        h += '<div class="carte"><h3>Produit de la récolte</h3><form id="f-recolte-produit" class="form-ligne"><label>Les rayons déclarés vont dans<select name="id">' +
-          opts(e.catalogue.map(function (p) { return { id: p.id, label: p.nom }; }), R.produit ? R.produit.id : '', 'Aucun (ne pas toucher au stock)') + '</select></label><button class="btn">Enregistrer</button></form></div>';
-      }
+      h += '<div class="carte"><h3>Tonneau de production</h3><p class="note">Les rayons déclarés ici servent à calculer le salaire de chacun. Ils ne vont pas dans le stock : ' +
+        'le stock se met à jour quand on fait l\'inventaire du tonneau de stockage, dans l\'onglet Stock.</p></div>';
       return h;
     },
     stock: function () {
@@ -348,7 +390,7 @@
       var mouv = (e.mouvements || []).map(function (m) {
         return '<tr><td>' + dateFr(m.date) + '</td><td>' + esc(m.produit) + '</td><td class="num ' + signe(m.delta) + '">' + (m.delta > 0 ? '+' : '') + qte(m.delta) + '</td><td>' + esc(m.motif) + '</td><td>' + esc(m.par) + '</td></tr>';
       });
-      return '<div class="carte"><div class="titre-ligne"><h2>Stock</h2><p class="note">Conservé d\'une semaine à l\'autre · les ventes retirent automatiquement du stock' +
+      return vueTonneaux() + '<div class="carte"><div class="titre-ligne"><h2>Stock</h2><p class="note">Ce qu\'il y a dans le tonneau de stockage · conservé d\'une semaine à l\'autre · les ventes retirent automatiquement du stock' + (definir ? ' · après l\'inventaire du tonneau, tape la quantité comptée et clique « Définir »' : '') +
         (definir ? '' : ' · seuls le Thane et l\'Intendant peuvent fixer une quantité') + '</p></div>' +
         tableau(['Produit', '#Quantité', 'Ajouter / retirer'], lignes, 'Ajoute d\'abord des produits au catalogue.') + '</div>' +
         vueControleVente() +
@@ -383,6 +425,7 @@
 
     commandes: function () {
       var e = S.etat;
+      var nomContrat = function (c) { var k = c.contratId && trouver(e.contrats || [], c.contratId); return k ? ' <span class="badge-contrat" title="Livraison du contrat ' + esc(k.numero) + '">' + esc(k.numero) + '</span>' : ''; };
       var enCours = e.commandes.filter(function (c) { return c.statut === 'En attente'; });
       var finies = e.commandes.filter(function (c) { return c.statut !== 'En attente'; }).sort(function (x, y) {
         var dx = x.livreLe || x.livrerPour, dy = y.livreLe || y.livrerPour;
@@ -423,7 +466,7 @@
         var livr = c.livreur
           ? '<strong>' + esc(c.livreur) + '</strong>' + (c.livreurId === e.moi.id ? ' <span class="note">(toi)</span> <button class="btn petit" data-act="cmd-lacher" data-id="' + c.id + '">Me retirer</button>' : '')
           : '<span class="badge retard">Qui peut livrer ?</span><br><button class="btn petit primaire" data-act="cmd-prendre" data-id="' + c.id + '" style="margin-top:4px">Je m\'occupe de la livraison</button>';
-        return '<tr><td class="num"><strong>' + (i + 1) + '</strong></td><td>' + dateFr(c.date) + (c.par ? '<br><span class="note">prise par ' + esc(c.par) + '</span>' : '') + '</td><td>' + esc(c.client) + '</td><td>' + esc(c.lieu) + badgeZone(c.zone) + '</td>' +
+        return '<tr><td class="num"><strong>' + (i + 1) + '</strong></td><td>' + dateFr(c.date) + (c.par ? '<br><span class="note">prise par ' + esc(c.par) + '</span>' : '') + '</td><td>' + esc(c.client) + nomContrat(c) + '</td><td>' + esc(c.lieu) + badgeZone(c.zone) + '</td>' +
           '<td>' + detailLignes(c) + '</td><td class="num">' + argent(c.prix) + '</td><td>' + celluleEstimation(est) + '</td>' +
           '<td><strong>' + dateFr(c.livrerPour) + '</strong>' + (c.heureLivraison ? ' à <strong>' + esc(c.heureLivraison.replace(':', 'h')) + '</strong>' : '') + ' ' + badge + '</td>' +
           '<td>' + livr + '</td>' +
@@ -434,7 +477,7 @@
       h += '<div class="carte"><h2>À livrer</h2><p class="note" style="margin-bottom:10px">Classées par ordre d\'arrivée. « Prête le » est une estimation : le stock actuel (hors réserve) sert d\'abord les commandes les plus anciennes, puis la production journalière comble le manque. « Livrer » enregistre automatiquement les ventes (et retire du stock). « Devis » crée une image .jpeg à envoyer au client.</p>' +
         tableau(['#N°', 'Commandé le', 'Client', 'Lieu', 'Commande', '#Prix', 'Prête le (estim.)', 'À livrer pour', 'Livreur', '#'], lignes, 'Aucune commande en attente.') + '</div>';
       var lignes2 = finies.map(function (c) {
-        return '<tr class="' + (c.statut === 'Annulée' ? 'inactif' : '') + '"><td>' + dateFr(c.livreLe || c.livrerPour) + (c.livreur ? '<br><span class="note">par ' + esc(c.livreur) + '</span>' : '') + '</td><td>' + esc(c.client) + (c.par ? '<br><span class="note">prise par ' + esc(c.par) + '</span>' : '') + '</td><td>' + esc(c.lieu) + badgeZone(c.zone) + '</td>' +
+        return '<tr class="' + (c.statut === 'Annulée' ? 'inactif' : '') + '"><td>' + dateFr(c.livreLe || c.livrerPour) + (c.livreur ? '<br><span class="note">par ' + esc(c.livreur) + '</span>' : '') + '</td><td>' + esc(c.client) + nomContrat(c) + (c.par ? '<br><span class="note">prise par ' + esc(c.par) + '</span>' : '') + '</td><td>' + esc(c.lieu) + badgeZone(c.zone) + '</td>' +
           '<td>' + detailLignes(c) + '</td><td class="num">' + argent(c.prix) + '</td><td>' + (c.statut === 'Livrée' ? '<span class="pos">Livrée</span>' : 'Annulée') + '</td>' +
           '<td class="num"><span class="groupe-btn" style="justify-content:flex-end">' +
           (c.statut === 'Livrée' ? '<button class="btn petit primaire" data-act="cmd-facture" data-id="' + c.id + '">Facture</button>' : '') +
@@ -519,47 +562,61 @@
       return h;
     },
 
-    effectifs: function () {
-      var e = S.etat;
-      var actifs = e.effectifs.filter(function (x) { return x.actif; });
-      var masse = actifs.reduce(function (s, x) { return s + x.salaireSemaine; }, 0);
-      var citoy = actifs.reduce(function (s, x) { return s + (x.citoyennete || 0); }, 0);
-      var comptes = (e.comptesListe || []).map(function (c) { return { id: c.id, label: c.nom + (c.actif ? '' : ' (inactif)') }; });
-      var TARIFS = [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; }));
-      var h = '<div class="kpis"><div class="kpi"><div class="lib">Employés actifs</div><div class="val">' + actifs.length + '</div></div>' +
-        '<div class="kpi vedette"><div class="lib">Salaires de la semaine</div><div class="val">' + argent(masse) + '</div></div>' +
-        '<div class="kpi"><div class="lib">Citoyennetés de la semaine</div><div class="val">' + argent(citoy) + '</div></div></div>';
-      h += '<div class="carte"><h2>Ajouter un employé</h2><form id="f-effectif" class="form-ligne">' +
-        '<label>Nom<input name="nom" required></label><label>Poste<input name="poste" placeholder="Récolteur, Cuisinier…"></label>' +
-        '<label>Compte<select name="compteId">' + opts(comptes, '', '— Aucun —') + '</select></label>' +
-        '<label>Montant fixe / semaine (' + esc(e.devise) + ')<input name="salaire" type="number" step="any" min="0" placeholder="Ex. 100" required></label>' +
-        '<label>Citoyenneté<select name="citoyennete">' + opts(TARIFS, '0') + '</select></label>' +
-        '<button class="btn primaire">Ajouter</button></form>' +
-        '<p class="note">Salaire de la semaine, pour tout le monde : montant fixe + (rayons récoltés − 100) × 1,25 au-delà de 100 rayons (les rayons déclarés par son compte dans l\'onglet Récolte ; sans compte relié, pas de prime). La citoyenneté cochée est ajoutée d\'office aux dépenses de chaque semaine.</p></div>';
-      var payer = a('depenses');
-      var lignes = e.effectifs.map(function (x) {
-        var du = x.salaireSemaine, paye = x.payeSemaine >= du && du > 0;
-        var statut = !x.actif ? '—' : paye ? '<span class="pos">✔ Payé (' + argent(x.payeSemaine) + ')</span>'
-          : x.payeSemaine > 0 ? 'Partiel (' + argent(x.payeSemaine) + ')' : '<span class="note">À payer</span>';
-        if (x.actif && payer) {
-          if (!paye && du > 0) statut += ' <button class="btn petit primaire" data-act="eff-payer" data-id="' + x.id + '">Valider le paiement</button>';
-          if (x.payeSemaine > 0) statut += ' <button class="btn petit" data-act="eff-annuler-paie" data-id="' + x.id + '">Annuler</button>';
-        }
-        var compte = (e.comptesListe || []).filter(function (c) { return c.id === x.compteId; })[0];
-        var sal = '<strong>' + argent(du) + '</strong><br><span class="note">' + argent(x.salaire) + ' fixe' + (x.prime ? ' + ' + argent(x.prime) + ' de prime' : '') +
-          (compte ? ' · ' + qte(x.recolte) + ' rayon' + (x.recolte > 1 ? 's' : '') : ' · <span class="neg">aucun compte relié</span>') + '</span>';
-        return '<tr class="' + (x.actif ? '' : 'inactif') + '"><td>' + esc(x.nom) + (compte ? '<br><span class="note">compte : ' + esc(compte.nom) + '</span>' : '') + '</td><td>' + esc(x.poste) + '</td><td class="num">' + sal + '</td>' +
-          '<td><select class="citoy" data-citoy="' + x.id + '"' + (x.actif ? '' : ' disabled') + ' aria-label="Citoyenneté de ' + esc(x.nom) + '">' + opts(TARIFS, String(x.citoyennete || 0)) + '</select></td><td>' + statut + '</td>' +
-          '<td class="num"><span class="groupe-btn" style="justify-content:flex-end"><button class="btn petit" data-act="eff-modif" data-id="' + x.id + '">Modifier</button>' +
-          '<button class="btn petit danger" data-act="eff-suppr" data-id="' + x.id + '">Retirer</button></span></td></tr>';
-      });
-      h += '<div class="carte"><h2>Effectifs</h2><p class="note" style="margin-bottom:10px">Les salaires des employés actifs sont toujours comptés dans le bénéfice de la semaine. « Valider le paiement » enregistre le salaire calculé (une dépense « Salaire ») ; tout repasse à « À payer » à la clôture du lundi. Changer la citoyenneté met à jour les dépenses de la semaine aussitôt.</p>' +
-        tableau(['Nom', 'Poste', '#Salaire de la semaine', 'Citoyenneté', 'Paiement', '#'], lignes, 'Aucun employé.') + '</div>';
+    contrats: function () {
+      var e = S.etat, M = e.contratModele, gerer = a('finances'), f = S.filtreContrats || 'en-cours';
+      var tous = e.contrats || [];
+      var l = tous.filter(function (k) { return f === 'tous' || (f === 'annules' ? k.statut === 'annule' : k.statut !== 'annule'); });
+      var hebdo = tous.filter(function (k) { return k.statut === 'actif'; }).reduce(function (s, k) { return s + k.quantite * k.prix; }, 0);
+      var h = '<div class="titre-ligne"><h2>Contrats</h2>' + (gerer ? '<button class="btn primaire" data-act="contrat-nouveau">+ Établir un contrat</button>' : '') + '</div>' +
+        '<p class="note" style="margin:-6px 0 14px">Chaque semaine, la livraison de chaque contrat en vigueur apparaît dans Commandes le jour prévu ; « Livrée » enregistre la vente au prix du contrat et sort le stock.</p>' +
+        '<div class="kpis"><div class="kpi vedette"><div class="lib">Contrats en vigueur</div><div class="val">' + tous.filter(function (k) { return k.statut === 'actif'; }).length + '</div></div>' +
+        '<div class="kpi"><div class="lib">Suspendus</div><div class="val">' + tous.filter(function (k) { return k.statut === 'suspendu'; }).length + '</div></div>' +
+        '<div class="kpi"><div class="lib">Rentrée par semaine</div><div class="val pos">' + argent(hebdo) + '</div></div></div>' +
+        '<div class="filtres-contrats">' + [['en-cours', 'En cours'], ['annules', 'Annulés'], ['tous', 'Tous']].map(function (x) { return '<button class="btn petit' + (f === x[0] ? ' primaire' : '') + '" data-act="contrats-filtre" data-v="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>';
+      if (!l.length) return h + '<div class="carte"><p class="note">' + (tous.length ? 'Aucun contrat ici.' : 'Aucun contrat pour l\'instant.' + (gerer ? ' « Établir un contrat » pour commencer.' : '')) + '</p></div>';
+      return h + '<div class="ct-liste">' + l.map(function (k) {
+        var L = k.livraison, jour = M.jours[k.jour];
+        var etat = k.statut === 'annule' ? '<span class="pastille-c annule">Annulé</span>' : k.statut === 'suspendu' ? '<span class="pastille-c suspendu">Suspendu' + (k.suspenduJusqu ? ' jusqu\'au ' + dateFr(k.suspenduJusqu) : '') + '</span>' : '<span class="pastille-c actif">En vigueur</span>';
+        var semaine = k.statut === 'annule' ? '' : !L.statut ? (k.enVigueur ? '' : '<span class="note">Pas de livraison cette semaine</span>')
+          : L.statut === 'Livrée' ? '<span class="pos">✔ Livré cette semaine (' + qte(L.quantite) + ' ' + esc(k.unite) + ', ' + argent(L.prix) + ')</span>'
+          : L.statut === 'Annulée' ? '<span class="note">Livraison de cette semaine annulée</span>'
+          : '<span class="' + (L.date < e.aujourdhui ? 'neg' : '') + '">À livrer ' + (L.date === e.aujourdhui ? '<strong>aujourd\'hui</strong>' : (L.date < e.aujourdhui ? 'depuis le ' : 'le ') + jour + ' ' + dateFr(L.date)) + ' : ' + qte(L.quantite) + ' ' + esc(k.unite) + ', ' + argent(L.prix) + '</span> <button class="btn petit" data-act="aller" data-v="commandes">Voir la commande</button>';
+        var btns = '<button class="btn petit primaire" data-act="contrat-pdf" data-id="' + k.id + '">Contrat (PDF)</button>' +
+          (k.statut !== 'annule' && a('commandes') ? '<button class="btn petit" data-act="contrat-supp" data-id="' + k.id + '">+ Supplément</button>' : '') +
+          (gerer && k.statut !== 'annule' ? '<button class="btn petit" data-act="contrat-modif" data-id="' + k.id + '">Modifier</button>' +
+            (k.statut === 'suspendu' ? '<button class="btn petit" data-act="contrat-reprendre" data-id="' + k.id + '">Reprendre</button>' : '<button class="btn petit" data-act="contrat-suspendre" data-id="' + k.id + '">Suspendre</button>') +
+            '<button class="btn petit danger" data-act="contrat-annuler" data-id="' + k.id + '">Annuler</button>' : '');
+        var sceau = k.statut === 'annule' ? 'Annulé' : k.statut === 'suspendu' ? 'Suspendu' : 'En vigueur';
+        return '<figure class="ct-vignette ' + k.statut + '" data-act="contrat-pdf" data-id="' + k.id + '" title="Ouvrir le contrat ' + esc(k.numero) + '">' +
+          '<img data-ct="' + k.id + '" alt="Contrat ' + esc(k.numero) + ' avec ' + esc(k.client) + '">' +
+          '<div class="ct-cachet ' + k.statut + '">' + sceau + (k.statut === 'suspendu' && k.suspenduJusqu ? '<small>jusqu\'au ' + dateFr(k.suspenduJusqu) + '</small>' : '') + '</div></figure>' +
+          '<div class="ct-infos"><h3>' + esc(k.numero) + ' — ' + esc(k.client) + '</h3>' +
+          '<p class="contrat-termes"><strong>' + qte(k.quantite) + ' ' + esc(k.designation) + '</strong> chaque <strong>' + jour + '</strong> · ' + argent(k.quantite * k.prix) + ' / semaine</p>' +
+          (k.qteSuivante ? '<p class="note">➜ Passe à <strong>' + qte(k.qteSuivante) + ' ' + esc(k.unite) + '</strong> à partir du ' + dateFr(k.qteDes) + ' (clause 3).</p>' : '') +
+          (k.statut === 'suspendu' ? '<p class="note">Suspendu : ' + esc((M.suspensions[k.suspension] || '') + (k.motif ? ' — ' + k.motif : '')) + '</p>' : '') +
+          (k.statut === 'annule' && k.motif ? '<p class="note">Annulé : ' + esc(k.motif) + '</p>' : '') +
+          '<p class="note">Depuis le ' + dateFr(k.debut) + ' · ' + k.nbLivrees + ' livraison' + (k.nbLivrees > 1 ? 's' : '') + ' (' + argent(k.totalLivre) + ')</p></div>' +
+          '<div class="ct-dessous">' + (semaine ? '<p class="contrat-semaine">' + semaine + '</p>' : '') +
+          '<div class="groupe-btn" style="flex-wrap:wrap">' + btns + '</div>' +
+          (k.historique.length ? '<details class="contrat-histo"><summary>Historique</summary><ul>' + k.historique.slice().reverse().map(function (x) { return '<li>' + dateFr(x.d) + ' — ' + esc(x.t) + ' <span class="note">(' + esc(x.par) + ')</span></li>'; }).join('') + '</ul></details>' : '') + '</div>';
+      }).map(function (x) { return '<div class="ct-bloc">' + x + '</div>'; }).join('') + '</div>';
+    },
+
+    salaries: function () {
+      var h = '';
+      if (a('effectifs')) h += vueSalairesSemaine();
+      if (a('comptes') && a('effectifs')) h += vueMembres();
+      else {
+        if (a('effectifs')) h += vueGestionSalaries();
+        if (a('comptes')) h += vueComptes();
+        else if (a('grades')) h += vueGrades();
+      }
       return h;
     },
 
     historique: function () {
       var e = S.etat;
+      if (!e.journal) return '<div class="carte"><h2>Journal des actions</h2><p class="note">Chargement du journal…</p></div>';
       var j = e.journal || [], f = S.filtreJournal;
       var uniques = function (cle) { var vu = {}; j.forEach(function (x) { vu[x[cle]] = true; }); return Object.keys(vu).sort(function (a, b) { return a.localeCompare(b, 'fr'); }); };
       return '<div class="carte"><div class="titre-ligne"><h2>Journal des actions</h2><span class="note">' + j.length + ' dernières actions</span></div>' +
@@ -571,25 +628,7 @@
     },
 
     comptes: function () {
-      var e = S.etat;
-      if (!a('comptes')) return vueGrades();
-      var h = '<div class="carte"><h2>Créer un compte</h2><form id="f-compte" class="form-ligne">' +
-        '<label>Identifiant<input name="identifiant" required autocomplete="off"></label>' +
-        '<label>Nom affiché<input name="nom" required></label>' +
-        '<label>Rôle<select name="role">' + opts(rolesPermis(), 'vendeur') + '</select></label>' +
-        '<label>Mot de passe<input name="mdp" type="password" required autocomplete="new-password"></label>' +
-        '<button class="btn primaire">Créer</button></form>' +
-        '<p class="note" style="margin-top:10px"><strong>Thane</strong> : tout · <strong>Intendant</strong> : accueil avec chiffres, stock, ventes, dépenses, effectifs, historique, et gère les comptes (sauf celui du Thane) · <strong>Vendeur</strong> : catalogue (sans chiffres), stock, ventes et commandes. Tout le monde a accès aux commandes.</p></div>';
-      var labels = {}; e.roles.forEach(function (r) { labels[r.id] = r.label; });
-      var lignes = e.comptes.map(function (c) {
-        return '<tr class="' + (c.actif ? '' : 'inactif') + '"><td>' + esc(c.identifiant) + '</td><td>' + esc(c.nom) + '</td><td>' + esc(labels[c.role] || c.role) + '</td><td>' + (c.actif ? 'Actif' : 'Désactivé') + '</td>' +
-          '<td class="num">' + (protege(c) ? '<span class="note">' + (c.identifiant === e.moi.identifiant ? 'Ton compte' : 'Protégé') + '</span>'
-            : '<span class="groupe-btn" style="justify-content:flex-end"><button class="btn petit" data-act="compte-modif" data-id="' + c.id + '">Modifier</button>' +
-            '<button class="btn petit" data-act="compte-code" data-id="' + c.id + '">Nouveau code</button>' +
-            (c.identifiant === e.moi.identifiant ? '' : '<button class="btn petit danger" data-act="compte-suppr" data-id="' + c.id + '">Supprimer</button>') + '</span>') + '</td></tr>';
-      });
-      h += '<div class="carte"><h2>Comptes</h2>' + tableau(['Identifiant', 'Nom', 'Rôle', 'Statut', '#'], lignes) + '</div>';
-      h += carteImagesDocuments();
+      var e = S.etat, h = carteImagesDocuments();
       h += '<div class="carte"><h2>Notifications Discord</h2>' +
         '<p class="note" style="margin-bottom:10px">' + (e.discordActif
           ? '<span class="pos"><strong>Actif</strong></span> : chaque nouvelle commande est annoncée sur ton salon Discord.'
@@ -600,10 +639,202 @@
         (e.discordActif ? '<div class="groupe-btn" style="margin-top:10px"><button class="btn" data-act="discord-tester">Envoyer un message de test</button>' +
           '<button class="btn" data-act="discord-devis-test">Envoyer un devis d\'exemple</button>' +
           '<button class="btn danger" data-act="discord-retirer">Désactiver</button></div>' : '') + '</div>';
-
       return h;
     }
   };
+
+  /* ---------- Contrats : formulaire et document parchemin ---------- */
+  var JOURS_DOR = ['Dimanchidor', 'Lundidor', 'Mardidor', 'Mercredidor', 'Jeudidor', 'Vendredidor', 'Samedidor'];
+  function designationDe(nom) {
+    var mots = String(nom || '').toLowerCase().replace(/\b(brèche|breche|hors)\b/g, '').trim().split(/\s+/);
+    var tete = mots[0] || 'unités', pl = /[sxz]$/.test(tete) ? tete : tete + 's';
+    return { designation: [pl].concat(mots.slice(1)).join(' ').trim(), unite: pl };
+  }
+  function formulaireContrat(k) {
+    var e = S.etat, M = e.contratModele, prods = e.catalogue.filter(function (p) { return p.actif || (k && p.id === k.produitId); });
+    var defP = k ? k.produitId : ((prods.filter(function (p) { return /rayon/i.test(p.nom); })[0] || prods[0] || {}).id);
+    var d0 = k ? { designation: k.designation, unite: k.unite } : designationDe((trouver(prods, defP) || {}).nom);
+    modale(k ? 'Modifier ' + k.numero + ' — ' + k.client : 'Établir un contrat', [
+      { name: 'article', label: 'Article devant le nom', type: 'select', options: [{ id: "l'", label: "l' (l'Hydromellerie…)" }, { id: 'la ', label: 'la' }, { id: 'le ', label: 'le' }, { id: 'les ', label: 'les' }, { id: '', label: '(aucun)' }], value: k ? k.article : "l'" },
+      { name: 'client', label: 'Client', value: k ? k.client : '', placeholder: 'Ex. Hydromellerie Alto' },
+      { name: 'lieux', label: 'Présents dans', value: k ? k.lieux : 'la Châtellerie de la Brèche', placeholder: 'Ex. la Châtellerie de la Brèche et d\'Estemarche' },
+      { name: 'produitId', label: 'Produit livré', type: 'select', options: prods.map(function (p) { return { id: p.id, label: p.nom }; }), value: defP },
+      { name: 'designation', label: 'Écrit sur le contrat', value: d0.designation, placeholder: 'Ex. pots de miel' },
+      { name: 'unite', label: 'Unité', value: d0.unite, placeholder: 'Ex. pots' },
+      { name: 'quantite', label: 'Quantité livrée chaque semaine', type: 'number', value: k ? k.quantite : '' },
+      { name: 'jour', label: 'Jour de livraison', type: 'select', options: M.jours.map(function (j, i) { return { id: String(i), label: j + ' (ou ' + JOURS_DOR[i] + ')' }; }).slice(1).concat([{ id: '0', label: 'Sundas (ou Dimanchidor)' }]), value: k ? String(k.jour) : '4' },
+      { name: 'prix', label: 'Prix préférentiel par unité (' + e.devise + ')', type: 'number', value: k ? k.prix : '' },
+      { name: 'prixSupp', label: 'Prix des suppléments par unité', type: 'number', value: k ? k.prixSupp : '' },
+      { name: 'nomSupp', label: 'Nom de ce tarif', value: k ? k.nomSupp : 'non préférentiel', placeholder: 'non préférentiel, de la Brèche…' },
+      { name: 'zone', label: 'Ventes comptées', type: 'select', options: [{ id: 'breche', label: 'La Brèche' }, { id: 'hors', label: 'Hors Brèche' }], value: k ? k.zone : 'breche' },
+      k ? { type: 'brut', value: '<p class="note">Un changement de quantité s\'applique à partir de la semaine prochaine (clause 3). Prix et jour comptent pour les prochaines livraisons créées.</p>' }
+        : { name: 'debut', label: 'Première semaine de livraison (date dans la semaine)', type: 'date', value: e.aujourdhui },
+      { type: 'brut', value: '<p id="ct-apercu" class="ct-apercu"></p>' }
+    ], function (vv, fin) { if (k) vv.id = k.id; appeler('contrat.enregistrer', vv, fin); });
+    var F = $('#modale-form'), touche = !!k;
+    F.designation.addEventListener('input', function () { touche = true; });
+    F.produitId.addEventListener('change', function () { if (touche) return; var d = designationDe((trouver(prods, F.produitId.value) || {}).nom); F.designation.value = d.designation; F.unite.value = d.unite; ap(); });
+    var ap = function () {
+      var q = Number(String(F.quantite.value).replace(',', '.')) || 0, p = Number(String(F.prix.value).replace(',', '.')) || 0;
+      $('#ct-apercu').innerHTML = q && p ? '« La Miellerie s\'engage à livrer <strong>' + qte(q) + ' ' + esc(F.designation.value) + '</strong> chaque <strong>' + M.jours[F.jour.value] + '</strong> » — soit <strong>' + argent(Math.round(q * p * 100) / 100) + '</strong> par semaine.' : '';
+    };
+    F.addEventListener('input', ap); F.addEventListener('change', ap); ap();
+    $('#modale').classList.add('large');
+    $('#modale').addEventListener('close', function rz() { $('#modale').classList.remove('large'); $('#modale').removeEventListener('close', rz); });
+  }
+  function nombreContrat(n) { return String(Math.round(n * 100) / 100); }
+  /** Texte du contrat : mêmes tournures que les contrats faits à la main, avec la désignation partout (pas de « pots » d'un côté et « rayons » de l'autre). */
+  function texteContrat(k) {
+    var e = S.etat, M = e.contratModele, app = e.app || 'Miellerie du Lumidor', court = 'La ' + app.split(' ')[0];
+    var jour = M.jours[k.jour], client = (k.article || '') + k.client, Client = client.charAt(0).toUpperCase() + client.slice(1);
+    return {
+      intro: 'Entre la ' + app + ' et ' + client + (k.lieux ? ', présents dans ' + k.lieux : ''),
+      points: [
+        court + ' s\'engage à livrer ' + nombreContrat(k.quantite) + ' ' + k.designation + ' chaque ' + jour + ' (ou ' + JOURS_DOR[k.jour] + ').',
+        Client + ' s\'engage à payer ' + nombreContrat(k.quantite * k.prix) + ' septimes, soit ' + nombreContrat(k.prix) + ' septimes par unité de ' + k.unite + '.',
+        'Le montant de ' + k.designation + ' livrés peut être revu d\'un commun accord et est applicable dès la semaine suivante (avant le Sundas pour la livraison du ' + jour + ' qui suit).',
+        'Si des ' + k.designation + ' supplémentaires sont demandés pour la même semaine (Mondas au ' + jour + '), il sera payé au tarif ' + k.nomSupp + ', soit ' + nombreContrat(k.prixSupp) + ' septimes par unité de ' + k.unite + '.'
+      ],
+      clauses: M.clauses
+    };
+  }
+  function typo(t) { return String(t).replace(/'/g, '’').replace(/\.\.\./g, '…'); }
+  function lignesTexte(x, t, larg) {
+    var mots = String(t).split(/\s+/), l = [], cur = '';
+    mots.forEach(function (m) { var essai = cur ? cur + ' ' + m : m; if (x.measureText(essai).width > larg && cur) { l.push(cur); cur = m; } else cur = essai; });
+    if (cur) l.push(cur);
+    return l;
+  }
+  function dessinerContrat(k, fond, signature, sceauImg) {
+    var W = 1414, H = 2000, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    var x = cv.getContext('2d'), T0 = texteContrat(k), M = S.etat.contratModele;
+    var T = { intro: typo(T0.intro), points: T0.points.map(typo), clauses: typo(T0.clauses) };
+    var POL = '"MedievalSharp", "IM Fell English", serif';
+    if (fond) x.drawImage(fond, 0, 0, W, H);
+    else { x.fillStyle = '#1b1714'; x.fillRect(0, 0, W, H); x.fillStyle = '#efe0cd'; x.fillRect(120, 110, W - 240, H - 220); }
+    // texte à l'encre, un peu épaissi comme sur les originaux
+    var ecrire = function (t, px, py, taille, align, italique) {
+      x.font = (italique ? 'italic ' : '') + '400 ' + taille + 'px ' + POL; x.textAlign = align || 'left';
+      x.fillStyle = '#120d0a'; x.strokeStyle = '#120d0a'; x.lineWidth = taille / 34; x.lineJoin = 'round';
+      x.strokeText(t, px, py); x.fillText(t, px, py);
+    };
+    var tailleTexte = function (taille) { x.font = '400 ' + taille + 'px ' + POL; };
+    ecrire('CONTRAT', 880, 305, 132, 'center');
+    tailleTexte(40); var yi = 393; lignesTexte(x, T.intro, 640).forEach(function (l) { ecrire(l, 880, yi, 40, 'center'); yi += 55; });
+    // engagements et clauses : la taille s'ajuste pour que tout tienne au-dessus de la signature
+    var y0 = Math.max(yi + 85, 668), FIN = 1650, corps = 46, petit = 26, plan;
+    var mesurer = function (tc, tp) {
+      var y = y0 + tc * 1.3, l = [];
+      tailleTexte(tc); T.points.forEach(function (p, n) { lignesTexte(x, (n + 1) + ') ' + p, 1090).forEach(function (t) { l.push([t, y, tc]); y += tc * 1.3; }); });
+      tailleTexte(tp); y += 4; lignesTexte(x, T.clauses, 1085).forEach(function (t) { l.push([t, y, tp]); y += tp * 1.55; });
+      return { lignes: l, fin: y };
+    };
+    do { plan = mesurer(corps, petit); if (plan.fin <= FIN) break; corps -= 1; petit = Math.max(19, petit - 0.5); } while (corps > 30);
+    ecrire('Par la présente, nous déclarons :', 172, y0, corps + 2);
+    plan.lignes.forEach(function (l) { ecrire(l[0], 172, l[1], l[2]); });
+    var y = plan.fin;
+    // signature, titre, sceau : en bas à gauche comme sur les originaux
+    var ys = 1680;
+    if (signature) { var sh = 120, sw = Math.min(330, sh * signature.width / signature.height); sh = sw * signature.height / signature.width; x.drawImage(signature, 168, ys + 120 - sh, sw, sh); }
+    else if (M.signataire) ecrire(M.signataire, 172, ys + 105, 70, 'left', true);
+    else { x.strokeStyle = 'rgba(18,13,10,.5)'; x.lineWidth = 2; x.beginPath(); x.moveTo(180, ys + 115); x.lineTo(470, ys + 115); x.stroke(); }
+    if (M.titre) ecrire(M.titre, 335, ys + 162, 24, 'center');
+    if (sceauImg) { var cw = 155, ch = cw * sceauImg.height / sceauImg.width; x.drawImage(sceauImg, 510, ys + 10, cw, ch); }
+    x.font = '400 20px ' + POL; x.textAlign = 'right'; x.fillStyle = 'rgba(18,13,10,.35)';
+    x.fillText(k.numero, W - 160, H - 140);
+    return cv;
+  }
+  var FOND_CONTRAT = null;
+  function chargerFondContrat() {
+    if (FOND_CONTRAT) return FOND_CONTRAT;
+    FOND_CONTRAT = new Promise(function (ok) { var im = new Image(); im.onload = function () { ok(im); }; im.onerror = function () { ok(null); }; im.src = 'contrat-fond.jpg'; });
+    return FOND_CONTRAT;
+  }
+  function preparerContrat() {
+    var polices = document.fonts ? Promise.all([document.fonts.load('400 40px "MedievalSharp"'), document.fonts.load('400 40px "IM Fell English"')]).catch(function () {}) : Promise.resolve();
+    return Promise.all([polices, chargerFondContrat(), chargerImage('signature'), chargerImage('sceau')]);
+  }
+  /** Miniature du contrat pour sa carte (mise en cache tant que le contrat et les images ne changent pas). */
+  var VIGNETTES = {};
+  function vignetteContrat(k) {
+    var cle = JSON.stringify([k.client, k.article, k.lieux, k.designation, k.unite, k.quantite, k.jour, k.prix, k.prixSupp, k.nomSupp, S.etat.contratModele, S.etat.signatureVersion, S.etat.sceauVersion, S.etat.app]);
+    if (VIGNETTES[k.id] && VIGNETTES[k.id].cle === cle) return Promise.resolve(VIGNETTES[k.id].url);
+    return preparerContrat().then(function (r) {
+      var cv = dessinerContrat(k, r[1], r[2], r[3]), m = document.createElement('canvas'); m.width = 707; m.height = 1000;
+      var mx = m.getContext('2d'); mx.imageSmoothingQuality = 'high'; mx.drawImage(cv, 0, 0, 707, 1000);
+      var url = m.toDataURL('image/jpeg', 0.86); VIGNETTES[k.id] = { cle: cle, url: url }; return url;
+    });
+  }
+  function chargerJsPdf() {
+    if (window.jspdf) return Promise.resolve(window.jspdf);
+    return new Promise(function (ok, ko) { var s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'; s.onload = function () { ok(window.jspdf); }; s.onerror = ko; document.head.appendChild(s); });
+  }
+  function documentContrat(k) {
+    toast('Préparation du contrat…');
+    preparerContrat().then(function (r) {
+      var cv = dessinerContrat(k, r[1], r[2], r[3]), url = cv.toDataURL('image/jpeg', 0.9);
+      var base = 'Contrat-' + k.numero + '-' + String(k.client).replace(/[^\wÀ-ſ-]+/g, '_');
+      modale('Contrat ' + k.numero + ' — ' + k.client, [
+        { type: 'brut', value: '<img class="apercu-doc" src="' + url + '" alt="Contrat ' + esc(k.numero) + '">' },
+        { type: 'brut', value: '<div class="groupe-btn"><button type="button" class="btn primaire" id="ct-pdf">Télécharger le PDF</button><a class="btn" style="text-decoration:none" href="' + url + '" download="' + esc(base) + '.jpg">Télécharger l\'image</a></div>' }
+      ], function (v, fin) { fin({ ok: true }); });
+      $('#modale').classList.add('large');
+      $('#modale-ok').textContent = 'Fermer'; $('#modale-annuler').classList.add('cache');
+      $('#modale').addEventListener('close', function rz() { $('#modale').classList.remove('large'); $('#modale-ok').textContent = 'Enregistrer'; $('#modale-annuler').classList.remove('cache'); $('#modale').removeEventListener('close', rz); });
+      $('#ct-pdf').onclick = function () {
+        chargerJsPdf().then(function (j) { var pdf = new j.jsPDF({ unit: 'mm', format: 'a4' }); pdf.addImage(url, 'JPEG', 0, 0, 210, 297); pdf.save(base + '.pdf'); }, function () { toast('Le PDF n\'a pas pu être préparé : télécharge l\'image.', true); });
+      };
+    });
+  }
+
+  /* ---------- Accueil : ce qui attend les intendants ---------- */
+  function joursAvantLundi(iso) { var d = new Date(iso + 'T12:00:00'), j = (8 - d.getDay()) % 7; return j || 7; }
+  function aFaire() {
+    var e = S.etat, l = [], auj = e.aujourdhui;
+    if (e.commandes) {
+      var cmd = e.commandes.filter(function (c) { return c.statut === 'En attente'; });
+      var retard = cmd.filter(function (c) { return c.livrerPour && c.livrerPour < auj; }).length, jour = cmd.filter(function (c) { return c.livrerPour === auj; }).length;
+      if (retard) l.push({ urgent: true, texte: '<strong>' + retard + ' commande' + (retard > 1 ? 's' : '') + ' en retard</strong> de livraison', aller: 'commandes', bouton: 'Commandes' });
+      if (jour) l.push({ texte: '<strong>' + jour + ' commande' + (jour > 1 ? 's' : '') + '</strong> à livrer aujourd\'hui', aller: 'commandes', bouton: 'Commandes' });
+    }
+    if (e.salaires && a('effectifs')) {
+      var imp = e.salaires.courante.lignes.filter(function (x) { return x.du > x.paye; }), reste = imp.reduce(function (t, x) { return t + x.du - x.paye; }, 0), j = joursAvantLundi(auj);
+      if (imp.length) l.push({ urgent: j <= 1, texte: '<strong>' + imp.length + ' salaire' + (imp.length > 1 ? 's' : '') + ' à payer</strong> (' + argent(reste) + ') — clôture automatique ' + (j === 1 ? '<strong>cette nuit</strong>' : 'lundi, dans ' + j + ' jours') + (e.salaires.arret ? '' : ' · pense à arrêter le compte des salaires avant de payer'), aller: 'salaries', bouton: 'Salariés' });
+      var rp = e.salaires.rayonsParCompte || {}, sansSal = Object.keys(rp).filter(function (id) { return rp[id] > 0 && !e.effectifs.some(function (x) { return x.compteId === id && x.actif; }); });
+      if (sansSal.length) l.push({ texte: '<strong>' + sansSal.length + ' membre' + (sansSal.length > 1 ? 's' : '') + '</strong> déclare' + (sansSal.length > 1 ? 'nt' : '') + ' des récoltes sans être salarié' + (sansSal.length > 1 ? 's' : ''), aller: 'salaries', bouton: 'Membres' });
+    }
+    if (e.tonneau && a('stock.definir') && e.tonneau.declare > 0) l.push({ texte: '<strong>' + qte(e.tonneau.declare) + ' rayons</strong> dans le tonneau de production, à transférer dans le stock', aller: 'stock', bouton: 'Tonneaux' });
+    if (a('stock')) {
+      var bas = e.catalogue.filter(function (p) { return p.actif && p.reserve > 0 && p.stock < p.reserve; });
+      if (bas.length) l.push({ texte: 'Sous la réserve : ' + bas.map(function (p) { return '<strong>' + esc(p.nom) + '</strong> (' + qte(p.stock) + ' / ' + qte(p.reserve) + ')'; }).join(', '), aller: 'stock', bouton: 'Stock' });
+    }
+    return l;
+  }
+
+  /* ---------- Les deux tonneaux ---------- */
+  function vueTonneaux() {
+    var e = S.etat, T = e.tonneau, h = '';
+    if (!T || !a('stock.definir')) return '';
+    var tr = (T.transferts || []).map(function (t) {
+      return '<tr><td>' + dateFr(t.date) + '</td><td class="num">' + qte(t.declare) + '</td><td class="num"><strong>' + qte(t.reel) + '</strong></td><td class="num ' + signe(t.ecart) + '">' + (t.ecart ? (t.ecart > 0 ? '+' : '−') + qte(Math.abs(t.ecart)) : '✔') + '</td><td>' + esc(t.produit) + (t.note ? '<br><span class="note">' + esc(t.note) + '</span>' : '') + '</td><td class="note">' + esc(t.par) + '</td></tr>';
+    });
+    var cumul = (T.transferts || []).reduce(function (s, t) { return { d: s.d + t.declare, r: s.r + t.reel }; }, { d: 0, r: 0 });
+    h += '<div class="carte tonneaux"><div class="tonneau-schema">' +
+      '<div class="tonneau prod"><span class="lib">Tonneau de production</span><strong>' + qte(T.declare) + '</strong><span class="lib">rayons déclarés depuis le dernier transfert</span></div>' +
+      '<button class="btn primaire" data-act="tonneau-transfert"' + (T.declare > 0 ? '' : ' title="Rien de déclaré depuis le dernier transfert"') + '>Transférer →</button>' +
+      '<div class="tonneau stock"><span class="lib">Tonneau de stockage</span><strong>' + qte((trouver(e.catalogue, T.produitId) || {}).stock) + '</strong><span class="lib">' + esc((trouver(e.catalogue, T.produitId) || {}).nom || '') + '</span></div>' +
+      '<button class="btn" data-act="inventaire">' + (S.inventaire ? 'Fermer l\'inventaire' : 'Faire l\'inventaire') + '</button></div>';
+    if (tr.length) h += '<details class="transferts"' + (S.inventaire ? '' : ' open') + '><summary>Derniers transferts — écart total ' + '<span class="' + signe(cumul.r - cumul.d) + '">' + (cumul.r - cumul.d > 0 ? '+' : cumul.r - cumul.d < 0 ? '−' : '') + qte(Math.abs(cumul.r - cumul.d)) + ' rayons</span> sur ' + tr.length + ' transfert' + (tr.length > 1 ? 's' : '') + '</summary>' +
+      tableau(['Date', '#Déclaré', '#Transféré', '#Écart', 'Vers', 'Par'], tr) + '<p class="note">Un écart négatif : moins de rayons dans le tonneau que ce qui a été déclaré (perte, oubli, déclaration en trop).</p></details>';
+    h += '</div>';
+    if (S.inventaire) {
+      h += '<div class="carte"><h3>Inventaire du tonneau de stockage</h3><p class="note" style="margin-bottom:10px">Tape la quantité comptée pour chaque produit (laisse vide ceux que tu n\'as pas comptés). L\'écart avec le stock affiché se calcule tout de suite ; rien ne change avant « Enregistrer l\'inventaire ».</p>' +
+        '<form id="f-inventaire">' + tableau(['Produit', '#Stock affiché', '#Compté', '#Écart'], e.catalogue.map(function (p) {
+          return '<tr class="' + (p.actif ? '' : 'inactif') + '"><td>' + esc(p.nom) + '</td><td class="num">' + qte(p.stock) + '</td><td class="num"><input class="inv-q" type="number" step="any" min="0" data-inv="' + p.id + '" aria-label="Quantité comptée de ' + esc(p.nom) + '"></td><td class="num" data-ecart="' + p.id + '"></td></tr>';
+        })) + '<div class="form-ligne" style="margin-top:10px"><label>Note (facultatif)<input name="note" placeholder="Ex. inventaire du dimanche"></label><button class="btn primaire">Enregistrer l\'inventaire</button></div></form></div>';
+    }
+    return h;
+  }
 
   /* ---------- Fabrication ---------- */
   function nomProduit(id) { var p = trouver(S.etat.catalogue, id); return p ? p.nom : '(produit supprimé)'; }
@@ -1342,7 +1573,12 @@
       '<div class="carte"><h2>Images des devis et factures</h2>' +
       bloc('blason', 'Blason (en haut à gauche)', 'Remplace l\'alvéole dorée du bandeau. Un fond transparent est conservé tel quel.', 'Alvéole par défaut') +
       bloc('sceau', 'Sceau (en bas)', 'Apposé à côté du total. Un fond blanc est retiré automatiquement.', 'Tampon par défaut') +
-      '</div>';
+      '</div>' + (e.contratModele ? '<div class="carte"><h2>Modèle des contrats</h2>' +
+        '<form id="f-contrat-modele"><div class="form-ligne"><label>Signataire<input name="signataire" value="' + esc(e.contratModele.signataire) + '" placeholder="Ex. Meel-Kali"></label>' +
+        '<label>Titre sous la signature<input name="titre" value="' + esc(e.contratModele.titre) + '"></label></div>' +
+        '<label>Clauses générales (en petit, sous les engagements)<textarea name="clauses" rows="7">' + esc(e.contratModele.clauses) + '</textarea></label>' +
+        '<button class="btn primaire">Enregistrer le modèle</button></form>' +
+        '<div style="margin-top:14px">' + bloc('signature', 'Signature', 'Image de la signature, posée en bas à gauche du contrat. Un fond blanc est retiré automatiquement. Sans image, le nom du signataire est écrit à la main.', 'Nom écrit') + '</div></div>' : '');
   }
 
   /** Image .jpeg (data URL) d'un devis ou d'une facture, une fois polices et sceau chargés. */
@@ -1390,6 +1626,164 @@
   function rolesPermis() {
     var m = S.etat.moi.role;
     return S.etat.roles.filter(function (r) { return m === 'proprio' || (r.id !== 'proprio' && (m === 'thane' || r.id !== 'thane')); });
+  }
+
+  /* ---------- Salariés ---------- */
+  function vueComptes() {
+    var e = S.etat;
+    var labels = {}; e.roles.forEach(function (r) { labels[r.id] = r.label; });
+    var lignes = e.comptes.map(function (c) {
+      return '<tr class="' + (c.actif ? '' : 'inactif') + '"><td>' + esc(c.identifiant) + '</td><td>' + esc(c.nom) + '</td><td>' + esc(labels[c.role] || c.role) + '</td><td>' + (c.actif ? 'Actif' : 'Désactivé') + '</td>' +
+        '<td class="num">' + (protege(c) ? '<span class="note">' + (c.identifiant === e.moi.identifiant ? 'Ton compte' : 'Protégé') + '</span>'
+          : '<span class="groupe-btn" style="justify-content:flex-end"><button class="btn petit" data-act="compte-modif" data-id="' + c.id + '">Modifier</button>' +
+          '<button class="btn petit" data-act="compte-code" data-id="' + c.id + '">Nouveau code</button>' +
+          (c.identifiant === e.moi.identifiant ? '' : '<button class="btn petit danger" data-act="compte-suppr" data-id="' + c.id + '">Supprimer</button>') + '</span>') + '</td></tr>';
+    });
+    return '<div class="carte"><h2>Comptes de connexion</h2><p class="note" style="margin-bottom:10px">Un compte sert à se connecter à l\'appli et à déclarer sa récolte. Pour un salarié, crée plutôt son compte avec « Nouveau salarié » ci-dessus : sa fiche de salaire y est reliée d\'office.</p>' +
+      '<details class="ajout-compte"><summary class="btn">+ Créer un compte seul (sans salaire)</summary><form id="f-compte" class="form-ligne" style="margin-top:10px">' +
+      '<label>Identifiant<input name="identifiant" required autocomplete="off"></label>' +
+      '<label>Nom affiché<input name="nom" required></label>' +
+      '<label>Rôle<select name="role">' + opts(rolesPermis(), 'vendeur') + '</select></label>' +
+      '<label>Mot de passe<input name="mdp" type="password" required autocomplete="new-password"></label>' +
+      '<button class="btn primaire">Créer</button></form></details>' +
+      tableau(['Identifiant', 'Nom', 'Rôle', 'Statut', '#'], lignes) +
+      '<p class="note" style="margin-top:10px"><strong>Thane</strong> : tout · <strong>Intendant</strong> : accueil avec chiffres, stock, ventes, dépenses, salariés, historique, et gère les comptes (sauf celui du Thane) · <strong>Vendeur</strong> : catalogue (sans chiffres), stock, ventes et commandes.</p></div>';
+  }
+
+  /** Une ligne par personne : son compte de connexion et sa fiche de salaire ensemble. */
+  function vueMembres() {
+    var e = S.etat, labels = {}; e.roles.forEach(function (r) { labels[r.id] = r.label; });
+    var TARIFS = [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; }));
+    var rayons = (e.salaires && e.salaires.rayonsParCompte) || {};
+    var lignes = e.comptes.map(function (c) { return { c: c, x: e.effectifs.filter(function (f) { return f.compteId === c.id; })[0] }; })
+      .concat(e.effectifs.filter(function (f) { return !f.compteId || !e.comptes.some(function (c) { return c.id === f.compteId; }); }).map(function (f) { return { c: null, x: f }; }));
+    var salarie = function (l) { return l.x && l.x.actif; };
+    lignes.sort(function (p, q) { return (salarie(q) - salarie(p)) || ((p.c && !p.c.actif) - (q.c && !q.c.actif)) || (p.c || p.x).nom.localeCompare((q.c || q.x).nom, 'fr'); });
+    var alertes = 0;
+    var html = lignes.map(function (l) {
+      var c = l.c, x = l.x, sal = salarie(l), r = c ? (rayons[c.id] || 0) : 0, alerte = c && c.actif && !sal && r > 0;
+      if (alerte) alertes++;
+      var qui = '<strong>' + esc((c || x).nom) + '</strong>' + (c ? '<br><span class="note">' + esc(c.identifiant) + ' · ' + esc(labels[c.role] || c.role) + (c.actif ? '' : ' · <span class="neg">compte désactivé</span>') + '</span>' : '<br><span class="neg note">sans compte : ne peut pas déclarer sa récolte</span>') +
+        (alerte ? '<br><span class="badge alerte-membre">⚠ ' + qte(r) + ' rayons déclarés cette semaine sans être salarié</span>' : '');
+      var salaire = sal ? argent(x.salaire) + '<br><span class="note">' + esc(x.poste || '') + '</span>' : '<span class="note">' + (x ? 'Fiche inactive' : 'Pas salarié') + '</span>';
+      var prime = sal ? '<label class="interrupteur"><input type="checkbox" data-prime="' + x.id + '"' + (x.avecPrime ? ' checked' : '') + '><span>' + (x.avecPrime ? 'Oui' : 'Non') + '</span></label>' : '';
+      var citoy = sal ? '<select class="citoy" data-citoy="' + x.id + '" aria-label="Citoyenneté de ' + esc(x.nom) + '">' + opts(TARIFS, String(x.citoyennete || 0)) + '</select>' : '';
+      var btns = [];
+      if (sal) btns.push('<button class="btn petit" data-act="eff-modif" data-id="' + x.id + '">Salaire</button>');
+      else if (c) btns.push('<button class="btn petit primaire" data-act="membre-salarier" data-id="' + c.id + '">Rendre salarié</button>');
+      else if (x) btns.push('<button class="btn petit" data-act="eff-modif" data-id="' + x.id + '">Salaire</button>');
+      if (c && !protege(c)) {
+        btns.push('<button class="btn petit" data-act="compte-modif" data-id="' + c.id + '">Compte</button>', '<button class="btn petit" data-act="compte-code" data-id="' + c.id + '">Nouveau code</button>');
+        if (c.identifiant !== e.moi.identifiant) btns.push('<button class="btn petit danger" data-act="compte-suppr" data-id="' + c.id + '">Supprimer le compte</button>');
+      } else if (c) btns.push('<span class="note">' + (c.identifiant === e.moi.identifiant ? 'Ton compte' : 'Protégé') + '</span>');
+      if (x) btns.push('<button class="btn petit danger" data-act="eff-suppr" data-id="' + x.id + '">Retirer la fiche de salaire</button>');
+      return '<tr class="' + ((c && !c.actif) || (!sal && !c) ? 'inactif' : '') + (alerte ? ' a-verifier' : '') + '"><td>' + qui + '</td><td class="num">' + salaire + '</td><td>' + prime + '</td><td>' + citoy + '</td><td class="num"><span class="groupe-btn" style="justify-content:flex-end;flex-wrap:wrap">' + btns.join('') + '</span></td></tr>';
+    });
+    var h = '<div class="carte"><div class="titre-ligne"><h2>Membres</h2><span class="note">' + lignes.filter(salarie).length + ' salariés · ' + e.comptes.filter(function (c) { return c.actif; }).length + ' comptes actifs</span></div>' +
+      (alertes ? '<p class="alerte-ligne">⚠ ' + alertes + ' membre' + (alertes > 1 ? 's déclarent' : ' déclare') + ' des récoltes sans être salarié : ces rayons ne comptent dans aucun salaire. Clique « Rendre salarié » si c\'est un oubli.</p>' : '') +
+      '<details class="ajout-salarie"' + (lignes.length ? '' : ' open') + '><summary class="btn primaire">+ Nouveau membre</summary><form id="f-membre" class="form-salarie">' +
+      '<div class="form-ligne"><label>Nom<input name="nom" required></label><label>Identifiant de connexion<input name="identifiant" autocomplete="off" placeholder="ex. bjorn"></label>' +
+      '<label>Rôle<select name="role">' + opts(rolesPermis(), 'vendeur') + '</select></label><label>Mot de passe<input name="mdp" type="password" autocomplete="new-password"></label></div>' +
+      '<fieldset class="compte-salarie"><legend><label class="case-prime"><input type="checkbox" name="salarie" checked> Salarié</label></legend><div class="form-ligne champs-salaire">' +
+      '<label>Poste<input name="poste" placeholder="Récolteur, Cuisinier…"></label><label>Salaire fixe / semaine (' + esc(e.devise) + ')<input name="salaire" type="number" step="any" min="0" placeholder="Ex. 100"></label>' +
+      '<label>Citoyenneté<select name="citoyennete">' + opts(TARIFS, '0') + '</select></label><label class="case-prime"><input type="checkbox" name="prime" checked> Prime de récolte</label></div></fieldset>' +
+      '<p class="note">Sans identifiant, le salarié n\'a pas de compte : il ne peut pas déclarer sa récolte et ne touche que son fixe.</p>' +
+      '<button class="btn primaire">Ajouter le membre</button></form></details>';
+    return h + tableau(['Membre', '#Salaire fixe', 'Prime de récolte', 'Citoyenneté', '#'], html, 'Aucun membre.') +
+      '<p class="note" style="margin-top:8px"><strong>Thane</strong> : tout · <strong>Intendant</strong> : chiffres, stock, ventes, dépenses, salariés, historique, comptes (sauf celui du Thane) · <strong>Vendeur</strong> : catalogue, stock, ventes et commandes. La citoyenneté est ajoutée d\'office aux dépenses de chaque semaine.</p></div>';
+  }
+
+  /** Semaine affichée dans l'onglet Salariés : la semaine en cours ou une semaine clôturée. */
+  function semaineSalaires() {
+    var Sal = S.etat.salaires, liste = [Sal.courante].concat(Sal.passees || []);
+    var w = liste.filter(function (x) { return x.debut === S.semSal; })[0] || Sal.courante;
+    return { w: w, liste: liste, i: liste.indexOf(w), courante: w === Sal.courante };
+  }
+
+  function vueSalairesSemaine() {
+    var e = S.etat, Sal = e.salaires, sw = semaineSalaires(), w = sw.w, liste = sw.liste, payer = a('depenses') && sw.courante;
+    var plusVieille = liste[sw.i + 1], plusRecente = liste[sw.i - 1];
+    var nav = '<div class="sem-nav"><button class="btn" data-act="sal-sem" data-v="' + (plusVieille ? plusVieille.debut : '') + '"' + (plusVieille ? '' : ' disabled') + ' title="Semaine précédente">◀</button>' +
+      '<select data-semsal aria-label="Semaine">' + liste.map(function (x, i) { return '<option value="' + x.debut + '"' + (x === w ? ' selected' : '') + '>' + (i === 0 ? 'Semaine en cours (depuis le ' + dateFr(x.debut) + ')' : 'Semaine du ' + dateFr(x.debut) + ' au ' + dateFr(x.fin)) + '</option>'; }).join('') + '</select>' +
+      '<button class="btn" data-act="sal-sem" data-v="' + (plusRecente ? plusRecente.debut : '') + '"' + (plusRecente ? '' : ' disabled') + ' title="Semaine suivante">▶</button></div>';
+    var L = w.lignes || [], somme = function (k) { return L.reduce(function (t, x) { return t + (Number(x[k]) || 0); }, 0); };
+    var du = somme('du'), paye = L.reduce(function (t, x) { return t + Math.min(x.paye, x.du); }, 0), reste = Math.max(0, du - paye);
+    var h = '<div class="titre-ligne"><h2>Salaires</h2>' + nav + '</div>';
+    if (sw.courante) {
+      h += Sal.arret
+        ? '<div class="carte bandeau-arret"><div><strong>⏸ Compte des salaires arrêté</strong> le ' + esc(Sal.arret.le) + ' par ' + esc(Sal.arret.par) + '. Les salaires ci-dessous ne bougent plus : les récoltes déclarées depuis comptent pour la semaine prochaine.</div>' +
+          '<button class="btn" data-act="sal-reprendre">Reprendre le compte</button></div>'
+        : '<div class="carte bandeau-arret ouvert"><div>Les salaires suivent les récoltes déclarées. Quand tu veux payer, arrête le compte : ce qui sera déclaré ensuite comptera pour la semaine prochaine.</div>' +
+          '<button class="btn primaire" data-act="sal-arreter">⏹ Arrêter le compte des salaires</button></div>';
+    } else {
+      h += '<p class="note" style="margin:0 0 12px">Semaine clôturée. Un salaire resté impayé peut encore être réglé avec « Payer en retard » : il s\'ajoute aux dépenses de la semaine en cours.' + (w.estime ? ' Les montants sont <strong>estimés</strong> avec les salaires fixes d\'aujourd\'hui (cette semaine date d\'avant l\'onglet Salariés) ; « payé » vient des dépenses archivées.' : '') + '</p>';
+    }
+    h += '<div class="kpis"><div class="kpi vedette"><div class="lib">À verser</div><div class="val">' + argent(du) + '</div></div>' +
+      '<div class="kpi"><div class="lib">Déjà payé</div><div class="val pos">' + argent(paye) + '</div></div>' +
+      '<div class="kpi"><div class="lib">Reste à payer</div><div class="val' + (reste ? ' neg' : '') + '">' + argent(reste) + '</div></div>' +
+      '<div class="kpi"><div class="lib">Rayons déclarés</div><div class="val">' + qte(somme('rayons')) + '</div></div></div>';
+    var lignes = L.slice().sort(function (x, y) { return y.du - x.du || x.nom.localeCompare(y.nom, 'fr'); }).map(function (x) {
+      var ok = x.paye >= x.du && x.du > 0, statut = ok ? '<span class="pos">✔ Payé</span>' : x.paye > 0 ? 'Partiel (' + argent(x.paye) + ')' : x.du > 0 ? '<span class="note">À payer</span>' : '<span class="note">—</span>';
+      if (!sw.courante && !w.estime && a('depenses') && !ok && x.du > 0 && x.id) statut += ' <button class="btn petit primaire" data-act="sal-retard" data-id="' + x.id + '">Payer en retard</button>';
+      if (payer) {
+        if (!ok && x.du > 0) statut += ' <button class="btn petit primaire" data-act="eff-payer" data-id="' + x.employeId + '">Confirmer le paiement</button>';
+        if (x.paye > 0) statut += ' <button class="btn petit" data-act="eff-annuler-paie" data-id="' + x.employeId + '">Annuler</button>';
+      }
+      return '<tr class="' + (ok ? 'paye' : '') + '"><td>' + esc(x.nom) + '</td><td class="num">' + argent(x.fixe) + '</td><td class="num">' + (x.compteId ? qte(x.rayons) : '<span class="note">pas de compte</span>') + '</td>' +
+        '<td class="num">' + (x.avecPrime ? (x.prime ? '+ ' + argent(x.prime) : '<span class="note">0</span>') : '<span class="note">sans prime</span>') + '</td>' +
+        '<td class="num"><strong>' + argent(x.du) + '</strong></td><td>' + statut + '</td></tr>';
+    });
+    h += '<div class="carte"><h3>Salaires à verser</h3>' + tableau(['Salarié', '#Fixe', '#Rayons', '#Prime de récolte', '#À verser', 'Paiement'], lignes, 'Aucun salarié actif.') +
+      '<p class="note" style="margin-top:8px">À verser = fixe + (rayons − ' + Sal.seuil + ') × ' + qte(Sal.taux) + ' au-delà de ' + Sal.seuil + ' rayons, pour ceux qui touchent la prime. « Confirmer le paiement » ajoute une dépense « Salaire ».</p></div>';
+    return h + vueTop3(w, sw.courante);
+  }
+
+  var MEDAILLES = ['🥇', '🥈', '🥉'];
+  function vueTop3(w, courante) {
+    var e = S.etat, Sal = e.salaires, top = w.top || [], pr = w.prime || [];
+    var annulable = pr.length && pr.every(function (x) { return (Sal.depensesIds || []).indexOf(x.depenseId) >= 0; });
+    var h = '<div class="carte top3"><div class="titre-ligne"><h3>Meilleurs récolteurs de la semaine</h3>' +
+      (pr.length ? '<span class="pos">Prime de ' + argent(pr.reduce(function (t, x) { return t + x.montant; }, 0)) + ' versée le ' + dateFr(pr[0].date) + '</span>' + (annulable && a('depenses') ? ' <button class="btn petit" data-act="prime-annuler" data-v="' + w.debut + '">Annuler la prime</button>' : '')
+        : top.length && a('depenses') ? '<button class="btn primaire" data-act="prime" data-v="' + w.debut + '">🏆 Prime</button>' : '') +
+      (top.length && e.discordRecolteActif ? ' <button class="btn petit" data-act="top3-discord" data-v="' + w.debut + '" title="Publier le podium sur le salon Discord de la récolte">Annoncer sur Discord</button>' : '') + '</div>';
+    if (!top.length) return h + '<p class="note">Personne n\'a déclaré de récolte cette semaine.</p></div>';
+    h += '<div class="podium">' + top.map(function (t, i) {
+      var p = pr.filter(function (x) { return x.rang === i + 1; })[0];
+      return '<div class="marche m' + (i + 1) + '"><div class="medaille">' + MEDAILLES[i] + '</div><div class="qui">' + esc(t.nom) + '</div><div class="combien">' + qte(t.rayons) + ' rayons</div>' +
+        '<div class="part">' + (p ? '+ ' + argent(p.montant) + ' <span class="note">(' + p.pourcent + ' %)</span>' : '<span class="note">' + Sal.partage[i] + ' % de la prime</span>') + '</div></div>';
+    }).join('') + '</div>';
+    return h + (courante || pr.length ? '' : '<p class="note" style="margin-top:8px">La prime d\'une semaine clôturée est ajoutée aux dépenses de la semaine en cours.</p>') + '</div>';
+  }
+
+  function vueGestionSalaries() {
+    var e = S.etat;
+    var comptes = (e.comptesListe || []).map(function (c) { return { id: c.id, label: c.nom + (c.actif ? '' : ' (inactif)') }; });
+    var TARIFS = [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; }));
+    var h = '<div class="carte"><div class="titre-ligne"><h2>Salariés</h2><span class="note">' + e.effectifs.filter(function (x) { return x.actif; }).length + ' actifs</span></div>' +
+      '<details class="ajout-salarie"' + (e.effectifs.length ? '' : ' open') + '><summary class="btn primaire">+ Nouveau salarié</summary><form id="f-salarie" class="form-salarie">' +
+      '<div class="form-ligne"><label>Nom<input name="nom" required></label><label>Poste<input name="poste" placeholder="Récolteur, Cuisinier…"></label>' +
+      '<label>Salaire fixe / semaine (' + esc(e.devise) + ')<input name="salaire" type="number" step="any" min="0" placeholder="Ex. 100" required></label>' +
+      '<label>Citoyenneté<select name="citoyennete">' + opts(TARIFS, '0') + '</select></label>' +
+      '<label class="case-prime"><input type="checkbox" name="prime" checked> Prime de récolte</label></div>' +
+      (a('comptes') ? '<fieldset class="compte-salarie"><legend>Son compte pour se connecter</legend><div class="form-ligne">' +
+        '<label>Compte existant<select name="compteId">' + opts(comptes, '', '— Aucun / en créer un —') + '</select></label>' +
+        '<label>ou nouvel identifiant<input name="identifiant" autocomplete="off" placeholder="ex. bjorn"></label>' +
+        '<label>Rôle<select name="role">' + opts(rolesPermis(), 'vendeur') + '</select></label>' +
+        '<label>Mot de passe<input name="mdp" type="password" autocomplete="new-password"></label></div>' +
+        '<p class="note">Sans compte, le salarié ne peut pas déclarer sa récolte : il ne touche que son fixe.</p></fieldset>'
+        : '<div class="form-ligne"><label>Compte<select name="compteId">' + opts(comptes, '', '— Aucun —') + '</select></label></div>') +
+      '<button class="btn primaire">Ajouter le salarié</button></form></details>';
+    var lignes = e.effectifs.map(function (x) {
+      var compte = (e.comptesListe || []).filter(function (c) { return c.id === x.compteId; })[0];
+      return '<tr class="' + (x.actif ? '' : 'inactif') + '"><td><strong>' + esc(x.nom) + '</strong>' + (x.actif ? '' : ' <span class="note">(inactif)</span>') + '<br><span class="note">' + (compte ? 'compte : ' + esc(compte.nom) : '<span class="neg">aucun compte</span>') + '</span></td>' +
+        '<td>' + esc(x.poste) + '</td><td class="num">' + argent(x.salaire) + '</td>' +
+        '<td><label class="interrupteur"><input type="checkbox" data-prime="' + x.id + '"' + (x.avecPrime ? ' checked' : '') + (x.actif ? '' : ' disabled') + '><span>' + (x.avecPrime ? 'Oui' : 'Non') + '</span></label></td>' +
+        '<td><select class="citoy" data-citoy="' + x.id + '"' + (x.actif ? '' : ' disabled') + ' aria-label="Citoyenneté de ' + esc(x.nom) + '">' + opts(TARIFS, String(x.citoyennete || 0)) + '</select></td>' +
+        '<td class="num"><span class="groupe-btn" style="justify-content:flex-end"><button class="btn petit" data-act="eff-modif" data-id="' + x.id + '">Modifier</button>' +
+        '<button class="btn petit danger" data-act="eff-suppr" data-id="' + x.id + '">Retirer</button></span></td></tr>';
+    });
+    return h + tableau(['Salarié', 'Poste', '#Fixe / semaine', 'Prime de récolte', 'Citoyenneté', '#'], lignes, 'Aucun salarié.') +
+      '<p class="note" style="margin-top:8px">La citoyenneté cochée est ajoutée d\'office aux dépenses de chaque semaine.</p></div>';
   }
 
   function vueGrades() {
@@ -1496,7 +1890,48 @@
     }
     soumettre('#f-depense', 'depense.ajouter');
     soumettre('#f-treso', 'tresorerie.ajouter');
-    soumettre('#f-effectif', 'effectif.ajouter');
+    soumettre('#f-salarie', 'salarie.ajouter');
+    soumettre('#f-contrat-modele', 'contrat.reglages');
+    Array.prototype.forEach.call(document.querySelectorAll('img[data-ct]'), function (img) {
+      var k = trouver(S.etat.contrats || [], img.getAttribute('data-ct'));
+      if (k) vignetteContrat(k).then(function (url) { img.src = url; img.classList.add('pret'); });
+    });
+    var fm = $('#f-membre');
+    if (fm) {
+      var caseSal = fm.querySelector('[name=salarie]'), zone = fm.querySelector('.champs-salaire');
+      var majSal = function () { zone.classList.toggle('cache', !caseSal.checked); fm.salaire.required = caseSal.checked; };
+      caseSal.addEventListener('change', majSal); majSal();
+      fm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var v = lireForm(fm), btn = fm.querySelector('button'); btn.disabled = true;
+        appeler('salarie.ajouter', v, function () { btn.disabled = false; });
+      });
+    }
+    var finv = $('#f-inventaire');
+    if (finv) {
+      var majInv = function () {
+        Array.prototype.forEach.call(finv.querySelectorAll('[data-inv]'), function (inp) {
+          var p = trouver(S.etat.catalogue, inp.dataset.inv), cel = finv.querySelector('[data-ecart="' + inp.dataset.inv + '"]');
+          if (inp.value === '') { cel.textContent = ''; cel.className = 'num'; return; }
+          var d = Math.round(((Number(String(inp.value).replace(',', '.')) || 0) - p.stock) * 100) / 100;
+          cel.textContent = d ? (d > 0 ? '+' : '−') + qte(Math.abs(d)) : '✔'; cel.className = 'num ' + (d ? signe(d) : 'pos');
+        });
+      };
+      finv.addEventListener('input', majInv); majInv();
+      finv.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var lignes = Array.prototype.map.call(finv.querySelectorAll('[data-inv]'), function (inp) { return { produitId: inp.dataset.inv, quantite: inp.value }; })
+          .filter(function (l) { return l.quantite !== ''; });
+        if (!lignes.length) return toast('Tape au moins une quantité comptée.', true);
+        var btn = finv.querySelector('button.primaire'); btn.disabled = true;
+        appeler('stock.inventaire', { lignes: lignes, note: finv.note.value }, function (r) { btn.disabled = false; if (r.ok) { S.inventaire = false; rendre(); } });
+      });
+    }
+    var semSal = document.querySelector('[data-semsal]');
+    if (semSal) semSal.addEventListener('change', function () { S.semSal = semSal.value; rendre(); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-prime]'), function (cb) {
+      cb.addEventListener('change', function () { cb.disabled = true; appeler('effectif.prime', { id: cb.dataset.prime, prime: cb.checked }, function () { cb.disabled = false; }); });
+    });
     soumettre('#f-compte', 'compte.ajouter');
     soumettre('#f-discord', 'discord.definir');
     soumettre('#f-discord-recolte', 'discord.recolte.definir');
@@ -1513,7 +1948,6 @@
     if (cs) cs.addEventListener('change', function () { chargerSemaineTreso(cs.value); });
     soumettre('#f-taxe', 'taxe.definir');
     soumettre('#f-recolte', 'recolte.ajouter');
-    soumettre('#f-recolte-produit', 'recolte.produit');
     Array.prototype.forEach.call(document.querySelectorAll('[data-citoy]'), function (sel) {
       sel.addEventListener('change', function () { sel.disabled = true; appeler('effectif.citoyennete', { id: sel.dataset.citoy, tarif: sel.value }, function () { sel.disabled = false; }); });
     });
@@ -1555,7 +1989,7 @@
   $('#vue').addEventListener('click', function (ev) {
     var b = ev.target.closest('[data-act]');
     if (!b) return;
-    var act = b.getAttribute('data-act'), id = b.getAttribute('data-id'), e = S.etat;
+    var act = b.getAttribute('data-act'), id = b.getAttribute('data-id'), v = b.getAttribute('data-v'), e = S.etat;
     var saisie = function () {
       var inp = $('[data-qte="' + id + '"]');
       var v = inp && inp.value.trim();
@@ -1630,7 +2064,7 @@
         return confirmer('Désactiver les notifications Discord ?', 'discord.retirer', {});
       case 'image-retirer':
         var nomImg = b.getAttribute('data-nom');
-        return confirmer('Retirer le ' + (nomImg === 'blason' ? 'blason' : 'sceau') + ' ? Les documents reprendront l\'image par défaut.', 'image.retirer', { nom: nomImg });
+        return confirmer('Retirer ' + ({ blason: 'le blason', sceau: 'le sceau', signature: 'la signature' }[nomImg] || 'l\'image') + ' ? Les documents reprendront l\'image par défaut.', 'image.retirer', { nom: nomImg });
       case 'sceau-retirer':
         return confirmer('Retirer le sceau ? Les documents utiliseront le tampon par défaut.', 'sceau.retirer', {});
       case 'journal-suppr':
@@ -1701,7 +2135,7 @@
         b.disabled = true;
         return appeler('recolte.ajouter', { quantite: (e.recolte || {}).paquet || 6, compteId: pour ? pour.value : '' }, function () { b.disabled = false; });
       case 'recolte-modif':
-        var rm = trouver((e.recolte || {}).lignes, id);
+        var rm = trouver((e.recolte || {}).lignes, id) || trouver((e.recolte || {}).apresArret, id);
         return modale('Corriger la récolte de ' + rm.nom, [{ name: 'quantite', label: 'Nombre de rayons', type: 'number', value: rm.quantite }], function (v, fin) { v.id = id; appeler('recolte.modifier', v, fin); });
       case 'carte-pdf':
         return exporterCartePdf();
@@ -1713,14 +2147,109 @@
         return exporterRapportPdf(S.rapportAffiche);
       case 'eff-modif':
         var x = trouver(e.effectifs, id);
-        return modale('Modifier l\'employé', [
+        return modale('Modifier le salarié', [
           { name: 'nom', label: 'Nom', value: x.nom },
           { name: 'poste', label: 'Poste', value: x.poste },
           { name: 'compteId', label: 'Compte (ses rayons déclarés comptent pour son salaire)', type: 'select', value: x.compteId || '', options: [{ id: '', label: '— Aucun —' }].concat((e.comptesListe || []).map(function (c) { return { id: c.id, label: c.nom }; })) },
-          { name: 'salaire', label: 'Montant fixe / semaine (' + e.devise + ') — la prime de récolte s\'y ajoute au-delà de 100 rayons', type: 'number', value: x.salaire },
+          { name: 'salaire', label: 'Salaire fixe / semaine (' + e.devise + ')', type: 'number', value: x.salaire },
+          { name: 'prime', label: 'Touche la prime de récolte (au-delà de 100 rayons)', type: 'checkbox', value: x.avecPrime },
           { name: 'citoyennete', label: 'Citoyenneté (ajoutée aux dépenses chaque semaine)', type: 'select', value: String(x.citoyennete || 0), options: [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; })) },
           { name: 'actif', label: 'Actif (compté dans les salaires)', type: 'checkbox', value: x.actif }
         ], function (v, fin) { v.id = id; appeler('effectif.modifier', v, fin); });
+      case 'sal-sem':
+        if (!v) return;
+        S.semSal = v; return rendre();
+      case 'aller':
+        return changerOnglet(v);
+      case 'contrats-filtre':
+        S.filtreContrats = v; return rendre();
+      case 'contrat-nouveau':
+      case 'contrat-modif':
+        return formulaireContrat(act === 'contrat-modif' ? trouver(e.contrats, id) : null);
+      case 'contrat-supp':
+        var ks = trouver(e.contrats, id);
+        modale('Supplément — ' + ks.client, [
+          { type: 'brut', value: '<p class="note">Clause 4 : les ' + esc(ks.designation) + ' en plus pour la même semaine sont payés au tarif ' + esc(ks.nomSupp) + ', soit <strong>' + qte(ks.prixSupp) + ' ' + e.devise + '</strong> l\'unité. Ils s\'ajoutent à la livraison de la semaine si elle n\'est pas encore faite.</p>' },
+          { name: 'quantite', label: 'Quantité supplémentaire (' + ks.unite + ')', type: 'number' },
+          { type: 'brut', value: '<p id="supp-total" class="note"></p>' }
+        ], function (vv, fin) { vv.id = id; appeler('contrat.supplement', vv, fin); });
+        $('#modale-form').quantite.addEventListener('input', function () { var q = Number(String(this.value).replace(',', '.')) || 0; $('#supp-total').innerHTML = q ? 'Total : <strong>' + argent(Math.round(q * ks.prixSupp * 100) / 100) + '</strong>' : ''; });
+        return;
+      case 'contrat-suspendre':
+        var kp = trouver(e.contrats, id), SUS = e.contratModele.suspensions;
+        modale('Suspendre ' + kp.numero + ' — ' + kp.client, [
+          { name: 'type', label: 'Raison', type: 'select', options: Object.keys(SUS).map(function (x) { return { id: x, label: SUS[x].charAt(0).toUpperCase() + SUS[x].slice(1) }; }), value: 'economique' },
+          { name: 'semaines', label: 'Durée (raison économique : 2 semaines consécutives au plus)', type: 'select', options: [{ id: '1', label: 'Cette semaine' }, { id: '2', label: 'Cette semaine et la suivante' }], value: '1' },
+          { name: 'motif', label: 'Précision (facultatif)', placeholder: 'Ex. période creuse' },
+          { type: 'brut', value: '<p class="note">Force majeure, décès ou prix à renégocier : le contrat reste suspendu jusqu\'à ce que tu cliques « Reprendre ». La livraison de cette semaine, si elle n\'est pas faite, est annulée.</p>' }
+        ], function (vv, fin) { vv.id = id; appeler('contrat.suspendre', vv, fin); });
+        var majSus = function () { var eco = $('#modale-form').type.value === 'economique'; $('#modale-form').semaines.closest('label').style.display = eco ? '' : 'none'; };
+        $('#modale-form').type.addEventListener('change', majSus); majSus();
+        return;
+      case 'contrat-reprendre':
+        return confirmer('Reprendre le contrat ? La livraison de cette semaine sera recréée si son jour n\'est pas passé dans la semaine.', 'contrat.reprendre', { id: id });
+      case 'contrat-annuler':
+        var ka = trouver(e.contrats, id);
+        return modale('Annuler ' + ka.numero + ' — ' + ka.client, [
+          { type: 'brut', value: '<p class="note">Le contrat s\'arrête : plus aucune livraison n\'est créée. Il reste visible dans « Annulés ».</p>' },
+          { name: 'motif', label: 'Motif', placeholder: 'Ex. commun accord, revente des pots…' },
+          { name: 'annulerLivraison', label: 'Annuler aussi la livraison de cette semaine si elle n\'est pas faite', type: 'checkbox', value: true }
+        ], function (vv, fin) { vv.id = id; appeler('contrat.annuler', vv, fin); });
+      case 'contrat-pdf':
+        return documentContrat(trouver(e.contrats, id));
+      case 'top3-discord':
+        return confirmer('Annoncer le top 3 de cette semaine sur le salon Discord de la récolte ?', 'top3.annoncer', { semaine: v });
+      case 'inventaire':
+        S.inventaire = !S.inventaire; rendre();
+        if (S.inventaire) { var pi = document.querySelector('[data-inv]'); if (pi) pi.focus(); }
+        return;
+      case 'tonneau-transfert':
+        var T = e.tonneau, prods = e.catalogue.map(function (p) { return { id: p.id, label: p.nom }; });
+        modale('Transférer le tonneau de production', [
+          { name: 'i', type: 'brut', value: '<p class="note">Le tonneau de production contient <strong>' + qte(T.declare) + ' rayons déclarés</strong> depuis le dernier transfert. Indique ce que tu verses réellement dans le stock : l\'écart est gardé pour comparer.</p>' },
+          { name: 'produitId', label: 'Vers le produit', type: 'select', options: prods, value: T.produitId },
+          { name: 'reel', label: 'Quantité réellement transférée', type: 'number', value: T.declare },
+          { name: 'ec', type: 'brut', value: '<p id="tr-ecart" class="note"></p>' },
+          { name: 'note', label: 'Note (facultatif)', placeholder: 'Ex. rayons abîmés' }
+        ], function (vv, fin) { appeler('tonneau.transferer', vv, fin); });
+        var majTr = function () { var r = Number(String($('#modale-form').reel.value).replace(',', '.')) || 0, d = Math.round((r - T.declare) * 100) / 100;
+          $('#tr-ecart').innerHTML = d ? 'Écart avec les déclarations : <strong class="' + signe(d) + '">' + (d > 0 ? '+' : '−') + qte(Math.abs(d)) + ' rayons</strong>' : 'Exactement ce qui a été déclaré.'; };
+        $('#modale-form').reel.addEventListener('input', majTr); majTr();
+        $('#modale-ok').textContent = 'Transférer';
+        $('#modale').addEventListener('close', function rz() { $('#modale-ok').textContent = 'Enregistrer'; $('#modale').removeEventListener('close', rz); });
+        return;
+      case 'membre-salarier':
+        var mc = trouver(e.comptes, id), TAR = [{ id: '0', label: 'Non' }].concat((e.tarifsCitoyennete || [30, 60]).map(function (t) { return { id: String(t), label: t + ' ' + e.devise }; }));
+        return modale('Rendre ' + mc.nom + ' salarié', [
+          { name: 'poste', label: 'Poste', placeholder: 'Récolteur, Cuisinier…' },
+          { name: 'salaire', label: 'Salaire fixe / semaine (' + e.devise + ')', type: 'number' },
+          { name: 'prime', label: 'Touche la prime de récolte (au-delà de 100 rayons)', type: 'checkbox', value: true },
+          { name: 'citoyennete', label: 'Citoyenneté', type: 'select', options: TAR, value: '0' }
+        ], function (vv, fin) { vv.compteId = id; appeler('membre.salarier', vv, fin); });
+      case 'sal-retard':
+        var hr = (semaineSalaires().w.lignes || []).filter(function (x) { return x.id === id; })[0];
+        return confirmer('Payer maintenant le salaire de ' + hr.nom + ' pour la semaine du ' + dateFr(semaineSalaires().w.debut) + ' : ' + argent(hr.du - hr.paye) + ' ? Une dépense « Salaire » est ajoutée à la semaine en cours.', 'salaire.payerRetard', { id: id });
+      case 'sal-arreter':
+        return confirmer('Arrêter le compte des salaires de cette semaine ? Les salaires actuels sont gardés tels quels ; tout ce qui sera déclaré ensuite comptera pour la semaine prochaine.', 'salaires.arreter', {});
+      case 'sal-reprendre':
+        return confirmer('Reprendre le compte des salaires ? Les récoltes déclarées depuis l\'arrêt compteront de nouveau pour cette semaine.', 'salaires.reprendre', {});
+      case 'prime':
+        var wp = [e.salaires.courante].concat(e.salaires.passees || []).filter(function (w) { return w.debut === v; })[0];
+        modale('Prime des meilleurs récolteurs', [
+          { name: 'montant', label: 'Montant total de la prime (' + e.devise + ')', type: 'number', placeholder: 'Ex. 500' },
+          { name: 'apercu', type: 'brut', value: '<div id="prime-apercu" class="prime-apercu"></div>' + (e.discordRecolteActif ? '<p class="note">Le podium et la prime seront annoncés sur le salon Discord de la récolte.</p>' : '') }
+        ], function (vv, fin) { vv.semaine = v; appeler('prime.donner', vv, fin); });
+        var apercu = function () {
+          var m = Number(String($('#modale-form').montant.value).replace(',', '.')) || 0;
+          $('#prime-apercu').innerHTML = wp.top.map(function (t, i) { var p = e.salaires.partage[i]; return '<div>' + MEDAILLES[i] + ' <strong>' + esc(t.nom) + '</strong> — ' + p + ' % = <strong>' + argent(Math.round(m * p) / 100) + '</strong></div>'; }).join('') +
+            '<p class="note">Chaque part est ajoutée aux dépenses de la semaine en cours (catégorie « Prime »).</p>';
+        };
+        $('#modale-form').montant.addEventListener('input', apercu); apercu();
+        $('#modale-ok').textContent = 'Verser la prime';
+        $('#modale').addEventListener('close', function rz() { $('#modale-ok').textContent = 'Enregistrer'; $('#modale').removeEventListener('close', rz); });
+        return;
+      case 'prime-annuler':
+        return confirmer('Annuler la prime de cette semaine ? Les dépenses « Prime » correspondantes seront retirées.', 'prime.annuler', { semaine: v });
       case 'eff-payer':
         var ep = trouver(e.effectifs, id);
         return confirmer('Valider le paiement du salaire de ' + ep.nom + ' : ' + argent(Math.max(0, ep.salaireSemaine - ep.payeSemaine)) + ' ? Une dépense « Salaire » sera ajoutée.', 'effectif.payer', { id: id });

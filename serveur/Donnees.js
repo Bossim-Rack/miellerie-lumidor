@@ -10,7 +10,7 @@ const SCHEMA = {
   Depenses:     ['id', 'date', 'categorie', 'libelle', 'employeId', 'montant', 'par'],
   Effectifs:    ['id', 'nom', 'poste', 'salaire', 'actif', 'compteId', 'modeSalaire', 'citoyennete'],   // modeSalaire : recolte (calculé) / fixe ; citoyennete : 0, 30 ou 60 (dépense ajoutée chaque semaine)
   Tresorerie:   ['id', 'date', 'libelle', 'montant', 'par'],
-  Commandes:    ['id', 'date', 'client', 'lieu', 'produitId', 'produit', 'quantite', 'prix', 'livrerPour', 'statut', 'par', 'venteId', 'lignes', 'livreLe', 'zone', 'heureLivraison', 'livreurId', 'livreur'],
+  Commandes:    ['id', 'date', 'client', 'lieu', 'produitId', 'produit', 'quantite', 'prix', 'livrerPour', 'statut', 'par', 'venteId', 'lignes', 'livreLe', 'zone', 'heureLivraison', 'livreurId', 'livreur', 'contratId'],
   Comptes:      ['id', 'identifiant', 'nom', 'role', 'sel', 'hash', 'actif'],
   HistBilans:   ['id', 'debut', 'fin', 'ca', 'depenses', 'salaires', 'benefice', 'nbVentes', 'cloturePar', 'clotureLe', 'loyer', 'tauxTaxe', 'taxe'],
   HistVentes:   ['semaine', 'id', 'date', 'produitId', 'produit', 'quantite', 'montant', 'acheteur', 'par', 'zone'],
@@ -21,7 +21,12 @@ const SCHEMA = {
   Recettes:     ['id', 'nom', 'entrees', 'sorties'],
   Recoltes:     ['id', 'date', 'debut', 'fin', 'compteId', 'nom', 'cree'],   // ancien calendrier de présence (n'est plus utilisé)
   RecoltesMiel: ['id', 'semaine', 'date', 'compteId', 'nom', 'quantite', 'par', 'cree'],   // rayons récoltés, par personne et par semaine
-  Journal:      ['quand', 'par', 'action', 'details']
+  Journal:      ['quand', 'par', 'action', 'details'],
+  HistSalaires: ['id', 'semaine', 'employeId', 'nom', 'compteId', 'fixe', 'avecPrime', 'rayons', 'prime', 'du', 'paye'],   // photo des salaires de chaque semaine, prise à la clôture
+  PrimesRecolte: ['id', 'semaine', 'date', 'rang', 'compteId', 'nom', 'pourcent', 'montant', 'depenseId', 'par'],     // prime partagée entre les 3 meilleurs récolteurs d'une semaine
+  Transferts:   ['id', 'date', 'declare', 'reel', 'ecart', 'produitId', 'produit', 'par', 'note'],                     // tonneau de production → tonneau de stockage : déclaré vs réellement transféré
+  // Contrats clients : une livraison fixe chaque semaine (jour 0 = Sundas … 6 = Loredas), prix préférentiel, suppléments au tarif « supp »
+  Contrats:     ['id', 'numero', 'client', 'article', 'lieux', 'produitId', 'designation', 'unite', 'quantite', 'jour', 'prix', 'prixSupp', 'nomSupp', 'zone', 'debut', 'statut', 'suspension', 'suspenduJusqu', 'motif', 'qteSuivante', 'qteDes', 'historique', 'cree', 'par']
 };
 
 /** Onglets dont des colonnes ont été ajoutées après la première installation. */
@@ -31,8 +36,8 @@ const ENTETES_OK_ = {};
 /** Onglets vidés à chaque clôture de semaine. */
 const ONGLETS_HEBDO = ['Mouvements', 'Ventes', 'Depenses'];
 
-const CHAMPS_NUM = ['citoyennete', 'prix', 'prixHors', 'loyer', 'taxe', 'stock', 'delta', 'quantite', 'montant', 'salaire', 'ca', 'depenses', 'salaires', 'benefice', 'nbVentes', 'stockFinal', 'prodJour', 'reserve', 'maxVente'];
-const CHAMPS_BOOL = ['actif', 'ctrlVente'];
+const CHAMPS_NUM = ['citoyennete', 'prix', 'prixHors', 'loyer', 'taxe', 'stock', 'delta', 'quantite', 'montant', 'salaire', 'ca', 'depenses', 'salaires', 'benefice', 'nbVentes', 'stockFinal', 'prodJour', 'reserve', 'maxVente', 'fixe', 'rayons', 'prime', 'du', 'paye', 'rang', 'pourcent', 'declare', 'reel', 'ecart', 'prixSupp', 'qteSuivante'];
+const CHAMPS_BOOL = ['actif', 'ctrlVente', 'avecPrime'];
 
 /*
  * Mémoire de l'exécution en cours : le classeur, les onglets et les lignes déjà lues ne sont
