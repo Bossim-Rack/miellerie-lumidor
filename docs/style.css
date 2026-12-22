@@ -422,3 +422,7 @@ tr.a-verifier td { background: rgba(140, 42, 28, .05); }
 .ct-infos h3 { margin: 4px 0 2px; }
 .ct-infos p { margin: 2px 0; }
 .ct-dessous { padding: 0; }
+
+/* Contrat : image téléversée (photo ou scan du contrat signé) */
+.ct-image-apercu { display: block; max-width: 220px; max-height: 300px; margin-top: 6px; border: 1px solid rgba(90, 60, 20, .35); box-shadow: 0 2px 8px rgba(60, 35, 10, .2); }
+.ct-image-apercu[hidden] { display: none; }

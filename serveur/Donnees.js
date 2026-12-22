@@ -26,7 +26,7 @@ const SCHEMA = {
   PrimesRecolte: ['id', 'semaine', 'date', 'rang', 'compteId', 'nom', 'pourcent', 'montant', 'depenseId', 'par'],     // prime partagée entre les 3 meilleurs récolteurs d'une semaine
   Transferts:   ['id', 'date', 'declare', 'reel', 'ecart', 'produitId', 'produit', 'par', 'note'],                     // tonneau de production → tonneau de stockage : déclaré vs réellement transféré
   // Contrats clients : une livraison fixe chaque semaine (jour 0 = Sundas … 6 = Loredas), prix préférentiel, suppléments au tarif « supp »
-  Contrats:     ['id', 'numero', 'client', 'article', 'lieux', 'produitId', 'designation', 'unite', 'quantite', 'jour', 'prix', 'prixSupp', 'nomSupp', 'zone', 'debut', 'statut', 'suspension', 'suspenduJusqu', 'motif', 'qteSuivante', 'qteDes', 'historique', 'cree', 'par']
+  Contrats:     ['id', 'numero', 'client', 'article', 'lieux', 'produitId', 'designation', 'unite', 'quantite', 'jour', 'prix', 'prixSupp', 'nomSupp', 'zone', 'debut', 'statut', 'suspension', 'suspenduJusqu', 'motif', 'qteSuivante', 'qteDes', 'historique', 'cree', 'par', 'imageV']   // imageV : version de l'image téléversée du contrat (stockée dans Ressources, « contrat_<id> »)
 };
 
 /** Onglets dont des colonnes ont été ajoutées après la première installation. */

@@ -77,7 +77,7 @@ const ROLES = {
 function fonctionsPubliques_() {
   return {
     infoPublique: infoPublique, connexion: connexion, deconnexion: deconnexion, listeComptes: listeComptes,
-    cartePublique: cartePublique, blasonPublic: blasonPublic, api: api, imageDoc: imageDoc, sceau: sceau, detailSemaine: detailSemaine
+    cartePublique: cartePublique, blasonPublic: blasonPublic, api: api, imageDoc: imageDoc, imageContrat: imageContrat, sceau: sceau, detailSemaine: detailSemaine
   };
 }
 function doPost(e) {
@@ -648,6 +648,7 @@ const ACTIONS = {
       const debut = /^\d{4}-\d{2}-\d{2}$/.test(String(p.debut || '')) ? String(p.debut) : aujourdhui_();
       ajouter_('Contrats', Object.assign(c, { id: nouvelId_('K'), numero: 'CT-' + String(n).padStart(3, '0'), quantite: q, debut: debut, statut: 'actif', suspension: '', suspenduJusqu: '', motif: '', qteSuivante: '', qteDes: '',
         historique: JSON.stringify([{ d: aujourdhui_(), par: moi.nom, t: 'Contrat établi : ' + q + ' ' + c.unite + ' chaque ' + JOURS_[jour] + ' à ' + c.prix + ' ' + DEVISE + ' l\'unité' }]), cree: aujourdhui_(), par: moi.nom }));
+      if (p.image) imageContratEnregistrer_(lire_('Contrats').filter(function (x) { return x.numero === 'CT-' + String(n).padStart(3, '0'); }).pop().id, p.image);
       creerLivraisonsContrats_();
       return 'Contrat établi avec ' + c.client + '.';
     }
@@ -663,6 +664,7 @@ const ACTIONS = {
     if (changes.length) h.push({ d: aujourdhui_(), par: moi.nom, t: 'Modifié : ' + changes.join(', ') });
     c.historique = JSON.stringify(h);
     modifier_('Contrats', ex.id, c);
+    if (p.image) imageContratEnregistrer_(ex.id, p.image);
     return 'Contrat ' + ex.numero + ' modifié' + (c.qteSuivante ? ' : la nouvelle quantité s\'applique à partir du ' + dateFr_(c.qteDes) + ' (clause 3)' : '') + '.';
   },
   /** Suspension : raison économique (2 semaines consécutives au plus) ou motif sans durée (force majeure, décès, prix à renégocier) jusqu'à la reprise. */
@@ -1523,6 +1525,14 @@ function clotureAutomatique() {
   }
 }
 
+/** Partage du bénéfice net après taxe (s'il est positif) à la clôture : 60 % L'Écaille Rocheuse, 20 % Mayrig, le reste aux coffres. */
+const PARTS_BENEFICE = [['L\'Écaille Rocheuse', 60], ['Mayrig', 20]];
+function repartition_(net) {
+  if (!(net > 0)) return [];
+  const l = PARTS_BENEFICE.map(function (p) { return { nom: p[0], pourcent: p[1], montant: arrondi_(net * p[1] / 100) }; });
+  const reste = arrondi_(net - l.reduce(function (t, x) { return t + x.montant; }, 0));
+  return l.concat([{ nom: 'Coffres de la Miellerie', pourcent: 100 - PARTS_BENEFICE.reduce(function (t, p) { return t + p[1]; }, 0), montant: reste }]);
+}
 function cloturer_(par) {
   const debut = getParam_('debutSemaine') || aujourdhui_();
   // Salaires restés impayés : un mot sur Discord pour ne pas les oublier (« Payer en retard » dans l'onglet Salariés).
@@ -1544,6 +1554,9 @@ function cloturer_(par) {
     clotureLe: Utilities.formatDate(new Date(), FUSEAU, 'yyyy-MM-dd HH:mm'),
     loyer: r.loyer, tauxTaxe: String(r.taux), taxe: r.taxe
   });
+  const parts = repartition_(r.net);
+  journal_(par, 'Répartition du bénéfice', parts.length ? 'Semaine du ' + dateFr_(debut) + ' : bénéfice net après taxe ' + r.net + ' ' + DEVISE + ' — ' + parts.map(function (x) { return x.nom + ' ' + x.montant; }).join(', ')
+    : 'Semaine du ' + dateFr_(debut) + ' : pas de bénéfice net à partager (' + r.net + ' ' + DEVISE + ')');
   ajouterPlusieurs_('HistVentes', ventes.map(function (v) { v.semaine = debut; return v; }));
   ajouterPlusieurs_('HistDepenses', depenses.map(function (d) { d.semaine = debut; return d; }));
   ajouterPlusieurs_('HistStock', catalogue.map(function (p) { return { semaine: debut, produitId: p.id, produit: p.nom, stockFinal: p.stock }; }));
@@ -1560,12 +1573,29 @@ function cloturer_(par) {
   purger_();
 }
 
-/** Ménage à la clôture : créneaux de récolte de plus de 30 jours, journal limité aux 5 000 dernières lignes. */
+/** Ménage à la clôture : on ne garde que les 4 dernières semaines (RECOLTE_HISTO_SEMAINES) pour alléger les données.
+ *  Gardés plus longtemps : les bilans hebdo (1 ligne par semaine), les salaires pas encore payés, les commandes en attente.
+ *  Le journal suit la même limite de 4 semaines (et reste plafonné à JOURNAL_MAX_LIGNES). */
 function purger_() {
+  const limite = Utilities.formatDate(new Date(Date.now() - (RECOLTE_HISTO_SEMAINES * 7 + 1) * 86400000), FUSEAU, 'yyyy-MM-dd');
+  const garder = function (nom, garde) {
+    try {
+      const toutes = lire_(nom), gardees = toutes.filter(garde);
+      if (gardees.length < toutes.length) { vider_(nom); ajouterPlusieurs_(nom, gardees); }
+    } catch (e) {}
+  };
+  const recent = function (champ) { return function (x) { return String(x[champ] || '').slice(0, 10) >= limite; }; };
+  garder('RecoltesMiel', recent('semaine'));
+  garder('HistVentes', recent('semaine'));
+  garder('HistDepenses', recent('semaine'));
+  garder('HistStock', recent('semaine'));
+  garder('PrimesRecolte', recent('semaine'));
+  garder('HistSalaires', function (h) { return recent('semaine')(h) || Number(h.paye || 0) < Number(h.du || 0); });   // un retard de paie reste visible
+  garder('Transferts', recent('date'));
+  garder('Commandes', function (c) { return c.statut === 'En attente' || String(c.livreLe || c.livrerPour || c.date || '').slice(0, 10) >= limite; });
+  garder('Journal', recent('quand'));
+  try { vider_('Recoltes'); } catch (e) {}   // ancien calendrier de présence, plus utilisé
   try {
-    const limite = Utilities.formatDate(new Date(Date.now() - (RECOLTE_HISTO_SEMAINES * 7 + 1) * 86400000), FUSEAU, 'yyyy-MM-dd');   // récolte : 4 semaines d'historique au plus
-    const toutes = lire_('RecoltesMiel'), gardees = toutes.filter(function (r) { return r.semaine >= limite; });
-    if (gardees.length < toutes.length) { vider_('RecoltesMiel'); ajouterPlusieurs_('RecoltesMiel', gardees); }
     const j = onglet_('Journal'), trop = j.getLastRow() - 1 - JOURNAL_MAX_LIGNES;
     if (trop > 0) j.deleteRows(2, trop);
   } catch (e) {}
@@ -1739,6 +1769,26 @@ const IMAGES_DOC = { sceau: 'Sceau', blason: 'Blason', signature: 'Signature' };
 function nomImage_(n) {
   if (!IMAGES_DOC[n]) throw new Error('Image inconnue.');
   return n;
+}
+/** Image téléversée d'un contrat (photo ou scan du contrat signé) : stockée en morceaux dans Ressources, chargée seulement à l'affichage. */
+function imageContratEnregistrer_(id, image) {
+  const img = String(image || '');
+  if (!/^data:image\/(png|webp|jpeg);base64,[A-Za-z0-9+\/=]+$/.test(img)) throw new Error('Image du contrat invalide.');
+  if (img.length > 1500000) throw new Error('Image du contrat trop lourde.');
+  const nom = 'contrat_' + id;
+  effacerRessource_(nom);
+  const morceaux = [];
+  for (let i = 0; i * 45000 < img.length; i++) morceaux.push({ cle: nom + '#' + i, valeur: 'x' + img.slice(i * 45000, (i + 1) * 45000) });
+  ajouterPlusieurs_('Ressources', morceaux);
+  modifier_('Contrats', id, { imageV: String(new Date().getTime()) });
+}
+function imageContrat(jeton, id) {
+  try {
+    session_(jeton);
+    return { ok: true, image: lireRessource_('contrat_' + String(id).replace(/[^\w-]/g, '')) };
+  } catch (e) {
+    return { ok: false, erreur: String(e && e.message || e) };
+  }
 }
 /** Image d'un document (sceau ou blason), chargée seulement quand on génère un devis ou une facture. */
 function imageDoc(jeton, nom) {

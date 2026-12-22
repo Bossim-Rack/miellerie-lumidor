@@ -210,6 +210,28 @@
     });
   }
 
+  /** Clôture : le bénéfice net après taxe (s'il est positif) se partage 60 % L'Écaille Rocheuse, 20 % Mayrig, le reste aux coffres. */
+  var PARTS_BENEFICE = [['L\'Écaille Rocheuse', 60], ['Mayrig', 20]];
+  function ouvrirCloture() {
+    var rs = S.etat.rapport || {}, net = Number(rs.net) || 0, h;
+    if (net > 0) {
+      var lignes = PARTS_BENEFICE.map(function (p) { return [p[0], p[1], Math.round(net * p[1]) / 100]; });
+      var reste = Math.round((net - lignes.reduce(function (t, x) { return t + x[2]; }, 0)) * 100) / 100;
+      lignes.push(['Coffres de la Miellerie', 100 - PARTS_BENEFICE.reduce(function (t, p) { return t + p[1]; }, 0), reste]);
+      h = '<p class="note">Bénéfice net après avoir tout payé (dépenses, salaires, taxe de ' + qte(rs.taux) + ' %) : <b>' + argent(net) + '</b></p>' +
+        '<table class="repartition" style="width:100%;border-collapse:collapse;margin:8px 0 12px"><tbody>' + lignes.map(function (l, i) {
+          var bord = 'padding:7px 6px;border-bottom:1px solid rgba(90,60,20,.25)' + (i === lignes.length - 1 ? ';font-weight:600' : '');
+          return '<tr><td style="' + bord + '">' + esc(l[0]) + '</td><td style="' + bord + ';text-align:right;opacity:.75">' + l[1] + ' %</td><td style="' + bord + ';text-align:right">' + argent(l[2]) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    } else {
+      h = '<p class="note">Bénéfice net après taxe : <b>' + argent(net) + '</b>. Rien à partager cette semaine.</p>';
+    }
+    h += '<p class="note">La semaine sera archivée, les ventes et dépenses repartiront à zéro ; le stock est conservé.</p>';
+    modale('Clôturer la semaine', [{ type: 'brut', value: h }], function (v, fin) { appeler('semaine.cloturer', {}, fin); });
+    $('#modale-ok').textContent = 'Clôturer la semaine';
+    $('#modale').addEventListener('close', function r() { $('#modale-ok').textContent = 'Enregistrer'; $('#modale').removeEventListener('close', r); });
+  }
+
   function confirmer(msg, action, payload) {
     modale(msg, [], function (v, fin) { appeler(action, payload, fin); });
     $('#modale-ok').textContent = 'Confirmer';
@@ -290,7 +312,7 @@
           '<div class="kpi"><div class="lib">Gains</div><div class="val pos">' + argent(rs.ca) + '</div><div class="note">' + rs.nbVentes + ' vente(s)</div></div>' +
           '<div class="kpi"><div class="lib">Dépenses</div><div class="val">' + argent(rs.depensesTotal) + '</div><div class="note">loyer, achats, salaires</div></div>' +
           '<div class="kpi vedette"><div class="lib">Bénéfice net</div><div class="val ' + signe(rs.benefice) + '">' + argent(rs.benefice) + '</div>' + comp + '</div>' +
-          '<div class="kpi"><div class="lib">Après taxe (' + qte(rs.taux) + ' %)</div><div class="val ' + signe(rs.net) + '">' + argent(rs.net) + '</div></div>' +
+          '<div class="kpi"><div class="lib">Après taxe (' + qte(rs.taux) + ' %)</div><div class="val ' + signe(rs.net) + '">' + argent(rs.net) + '</div><div class="note">Taxe à payer : <b>' + argent(rs.taxe || 0) + '</b></div></div>' +
           '</div>';
       }
       if (afaire.length) h += '<div class="carte a-faire"><h3>À faire</h3><ul>' + afaire.map(function (x) {
@@ -669,8 +691,22 @@
       { name: 'zone', label: 'Ventes comptées', type: 'select', options: [{ id: 'breche', label: 'La Brèche' }, { id: 'hors', label: 'Hors Brèche' }], value: k ? k.zone : 'breche' },
       k ? { type: 'brut', value: '<p class="note">Un changement de quantité s\'applique à partir de la semaine prochaine (clause 3). Prix et jour comptent pour les prochaines livraisons créées.</p>' }
         : { name: 'debut', label: 'Première semaine de livraison (date dans la semaine)', type: 'date', value: e.aujourdhui },
-      { type: 'brut', value: '<p id="ct-apercu" class="ct-apercu"></p>' }
-    ], function (vv, fin) { if (k) vv.id = k.id; appeler('contrat.enregistrer', vv, fin); });
+      { type: 'brut', value: '<p id="ct-apercu" class="ct-apercu"></p>' },
+      { type: 'brut', value: '<label>Image du contrat (photo ou scan) <input type="file" id="ct-image" accept="image/*"></label>' +
+        '<p class="note">Si tu mets une image, c\'est elle qui s\'affiche à la place du contrat généré.' + (k && k.imageV ? ' Ce contrat a déjà une image : en choisir une autre la remplace.' : '') + '</p><img id="ct-image-apercu" class="ct-image-apercu" alt="" hidden>' }
+    ], function (vv, fin) {
+      if (k) vv.id = k.id;
+      var f = $('#ct-image').files[0];
+      if (!f) return appeler('contrat.enregistrer', vv, fin);
+      photoContrat(f).then(function (url) { vv.image = url; appeler('contrat.enregistrer', vv, function (r) { if (r && r.ok && k) delete IMG_CONTRATS[k.id]; fin(r); }); },
+        function (err) { fin({ ok: false, erreur: err.message }); });
+    });
+    $('#ct-image').addEventListener('change', function () {
+      var f = this.files[0], im = $('#ct-image-apercu');
+      if (!f) { im.hidden = true; return; }
+      photoContrat(f).then(function (url) { im.src = url; im.hidden = false; }, function (err) { toast(err.message, true); });
+    });
+    if (k && k.imageV) imageContratDe(k).then(function (url) { var im = $('#ct-image-apercu'); if (url && im && !$('#ct-image').files[0]) { im.src = url; im.hidden = false; } });
     var F = $('#modale-form'), touche = !!k;
     F.designation.addEventListener('input', function () { touche = true; });
     F.produitId.addEventListener('change', function () { if (touche) return; var d = designationDe((trouver(prods, F.produitId.value) || {}).nom); F.designation.value = d.designation; F.unite.value = d.unite; ap(); });
@@ -681,6 +717,36 @@
     F.addEventListener('input', ap); F.addEventListener('change', ap); ap();
     $('#modale').classList.add('large');
     $('#modale').addEventListener('close', function rz() { $('#modale').classList.remove('large'); $('#modale').removeEventListener('close', rz); });
+  }
+  /** Photo du contrat téléversée : réduite à 1600 px de côté au plus, en JPEG, pour rester légère. */
+  function photoContrat(fichier) {
+    return new Promise(function (ok, ko) {
+      var lecteur = new FileReader();
+      lecteur.onerror = function () { ko(new Error('Lecture du fichier impossible.')); };
+      lecteur.onload = function () {
+        var im = new Image();
+        im.onerror = function () { ko(new Error('Ce fichier n\'est pas une image lisible.')); };
+        im.onload = function () {
+          var r = Math.min(1, 1600 / Math.max(im.width, im.height)), cv = document.createElement('canvas');
+          cv.width = Math.round(im.width * r); cv.height = Math.round(im.height * r);
+          var x = cv.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, cv.width, cv.height);
+          ok(cv.toDataURL('image/jpeg', 0.85));
+        };
+        im.src = lecteur.result;
+      };
+      lecteur.readAsDataURL(fichier);
+    });
+  }
+  /** Image téléversée d'un contrat, chargée à la demande et gardée en mémoire tant qu'elle ne change pas. */
+  var IMG_CONTRATS = {};
+  function imageContratDe(k) {
+    if (!k.imageV) return Promise.resolve(null);
+    if (IMG_CONTRATS[k.id] && IMG_CONTRATS[k.id].v === k.imageV) return IMG_CONTRATS[k.id].p;
+    var pr = new Promise(function (ok) {
+      google.script.run.withSuccessHandler(function (r) { ok(r && r.ok && r.image ? r.image : null); }).withFailureHandler(function () { ok(null); }).imageContrat(S.jeton, k.id);
+    });
+    IMG_CONTRATS[k.id] = { v: k.imageV, p: pr };
+    return pr;
   }
   function nombreContrat(n) { return String(Math.round(n * 100) / 100); }
   /** Texte du contrat : mêmes tournures que les contrats faits à la main, avec la désignation partout (pas de « pots » d'un côté et « rayons » de l'autre). */
@@ -759,6 +825,10 @@
   /** Miniature du contrat pour sa carte (mise en cache tant que le contrat et les images ne changent pas). */
   var VIGNETTES = {};
   function vignetteContrat(k) {
+    if (k.imageV) return imageContratDe(k).then(function (url) { return url || vignetteGeneree(k); });
+    return vignetteGeneree(k);
+  }
+  function vignetteGeneree(k) {
     var cle = JSON.stringify([k.client, k.article, k.lieux, k.designation, k.unite, k.quantite, k.jour, k.prix, k.prixSupp, k.nomSupp, k.par, S.etat.contratModele.clauses, S.etat.sceauVersion, S.etat.app]);
     if (VIGNETTES[k.id] && VIGNETTES[k.id].cle === cle) return Promise.resolve(VIGNETTES[k.id].url);
     return preparerContrat().then(function (r) {
@@ -773,8 +843,8 @@
   }
   function documentContrat(k) {
     toast('Préparation du contrat…');
-    preparerContrat().then(function (r) {
-      var cv = dessinerContrat(k, r[1], r[2], r[3]), url = cv.toDataURL('image/jpeg', 0.9);
+    var image = k.imageV ? imageContratDe(k) : Promise.resolve(null);
+    image.then(function (u) { return u || preparerContrat().then(function (r) { return dessinerContrat(k, r[1], r[2], r[3]).toDataURL('image/jpeg', 0.9); }); }).then(function (url) {
       var base = 'Contrat-' + k.numero + '-' + String(k.client).replace(/[^\wÀ-ſ-]+/g, '_');
       modale('Contrat ' + k.numero + ' — ' + k.client, [
         { type: 'brut', value: '<img class="apercu-doc" src="' + url + '" alt="Contrat ' + esc(k.numero) + '">' },
@@ -784,7 +854,11 @@
       $('#modale-ok').textContent = 'Fermer'; $('#modale-annuler').classList.add('cache');
       $('#modale').addEventListener('close', function rz() { $('#modale').classList.remove('large'); $('#modale-ok').textContent = 'Enregistrer'; $('#modale-annuler').classList.remove('cache'); $('#modale').removeEventListener('close', rz); });
       $('#ct-pdf').onclick = function () {
-        chargerJsPdf().then(function (j) { var pdf = new j.jsPDF({ unit: 'mm', format: 'a4' }); pdf.addImage(url, 'JPEG', 0, 0, 210, 297); pdf.save(base + '.pdf'); }, function () { toast('Le PDF n\'a pas pu être préparé : télécharge l\'image.', true); });
+        chargerJsPdf().then(function (j) {
+          var im = new Image(); im.onload = function () {
+            var pdf = new j.jsPDF({ unit: 'mm', format: 'a4' }), r = Math.min(210 / im.width, 297 / im.height), w = im.width * r, hh = im.height * r;   // image entière, centrée sur la page A4
+            pdf.addImage(url, 'JPEG', (210 - w) / 2, (297 - hh) / 2, w, hh); pdf.save(base + '.pdf');
+          }; im.src = url; }, function () { toast('Le PDF n\'a pas pu être préparé : télécharge l\'image.', true); });
       };
     });
   }
@@ -1999,7 +2073,7 @@
     };
     switch (act) {
       case 'cloturer':
-        return confirmer('Clôturer la semaine ? Elle sera archivée, les ventes et dépenses repartiront à zéro ; le stock est conservé.', 'semaine.cloturer', {});
+        return ouvrirCloture();
       case 'ctrl-vente-off':
         return confirmer('Retirer le contrôle de la quantité vendue pour « ' + trouver(e.catalogue, id).nom + ' » ?', 'produit.controleVente', { id: id, ctrlVente: false });
       case 'prod-modif':
